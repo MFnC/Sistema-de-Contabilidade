@@ -5,7 +5,7 @@ Projeto da disciplina Programação C (COMP0512) — Turma T02 — 2026.2.
 ## Integrantes
 
 - João Eduardo Montenegro
-- Matheus Felipe Nascimento Costa
+- Matheus Felipe Nascimento Costa (MFnC)
 
 ## Compilar e executar
 
