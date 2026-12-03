@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "codigo.h"
+#include "contas.h"
 #include "data.h"
 #include "dinheiro.h"
 
@@ -77,8 +78,57 @@ static void teste_codigo(void) {
     CHECK(!codigo_descendente("1.1.2", "1.1.2") && !codigo_descendente("1.10", "1.1"));
 }
 
+static PlanoContas *plano_exemplo(void) {
+    PlanoContas *p = plano_criar();
+    CHECK(plano_adicionar(p, "1", "Ativo", CONTA_ATIVO) == PLANO_OK);
+    CHECK(plano_adicionar(p, "1.1", "Bancos", CONTA_ATIVO) == PLANO_OK);
+    CHECK(plano_adicionar(p, "1.1.2", "Nubank", CONTA_ATIVO) == PLANO_OK);
+    CHECK(plano_adicionar(p, "1.1.1", "Banco do Brasil", CONTA_ATIVO) == PLANO_OK);
+    CHECK(plano_adicionar(p, "1.10", "Outros", CONTA_ATIVO) == PLANO_OK);
+    CHECK(plano_adicionar(p, "2", "Passivo", CONTA_PASSIVO) == PLANO_OK);
+    return p;
+}
+
+static void guarda_codigos(const InfoConta *c, int nivel, Dinheiro saldo, void *ctx) {
+    (void)nivel;
+    (void)saldo;
+    strcat((char *)ctx, c->codigo);
+    strcat((char *)ctx, ",");
+}
+
+static void teste_plano(void) {
+    PlanoContas *p = plano_exemplo();
+    InfoConta c;
+    char ordem[256] = "";
+    CHECK(plano_tamanho(p) == 6);
+    CHECK(plano_adicionar(p, "1.1", "Dup", CONTA_ATIVO) == PLANO_DUPLICADO);
+    CHECK(plano_adicionar(p, "3.1", "Sem pai", CONTA_RECEITA) == PLANO_PAI_INEXISTENTE);
+    CHECK(plano_adicionar(p, "1.2", "Tipo errado", CONTA_PASSIVO) == PLANO_TIPO_DIFERENTE_DO_PAI);
+    CHECK(plano_adicionar(p, "1..2", "X", CONTA_ATIVO) == PLANO_CODIGO_INVALIDO);
+    CHECK(plano_adicionar(p, "3", "", CONTA_RECEITA) == PLANO_NOME_INVALIDO);
+    CHECK(plano_obter(p, "1.1.2", &c) && strcmp(c.nome, "Nubank") == 0);
+    CHECK(!plano_obter(p, "9", &c));
+    plano_percorrer(p, guarda_codigos, ordem);
+    CHECK(strcmp(ordem, "1,1.1,1.1.1,1.1.2,1.10,2,") == 0);
+
+    /* saldos: 100,00 no Nubank e 50,00 no BB (contrapartida no passivo) */
+    CHECK(plano_movimentar(p, "1.1.2", NATUREZA_DEBITO, 10000));
+    CHECK(plano_movimentar(p, "1.1.1", NATUREZA_DEBITO, 5000));
+    CHECK(plano_movimentar(p, "2", NATUREZA_CREDITO, 15000));
+    Dinheiro s;
+    CHECK(plano_saldo(p, "1.1.2", &s) && s == 10000);
+    CHECK(plano_saldo(p, "1.1", &s) && s == 15000);
+    CHECK(plano_saldo(p, "1", &s) && s == 15000);
+    CHECK(plano_saldo(p, "2", &s) && s == 15000);
+    CHECK(!plano_saldo(p, "7", &s));
+    CHECK(plano_movimentar(p, "1.1.2", NATUREZA_DEBITO, -10000));
+    CHECK(plano_saldo(p, "1", &s) && s == 5000);
+    plano_destruir(p);
+}
+
 int main(void) {
     teste_dinheiro();
+    teste_plano();
     teste_codigo();
     teste_data();
     printf("%d verificações, %d falhas\n", total, falhas);
