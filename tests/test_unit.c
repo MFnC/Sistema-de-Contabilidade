@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "data.h"
 #include "dinheiro.h"
 
 static int total = 0, falhas = 0;
@@ -40,8 +41,27 @@ static void teste_dinheiro(void) {
     CHECK(soma == 1000000);
 }
 
+static void teste_data(void) {
+    Data d, e;
+    char buf[16];
+    CHECK(data_ler("29/02/2028", &d) && d.dia == 29 && d.mes == 2 && d.ano == 2028);
+    CHECK(!data_ler("29/02/2027", &d));
+    CHECK(!data_ler("31/04/2026", &d));
+    CHECK(!data_ler("32/01/2026", &d));
+    CHECK(!data_ler("01/13/2026", &d));
+    CHECK(!data_ler("01-01-2026", &d));
+    CHECK(!data_ler("01/01/2026x", &d));
+    CHECK(!data_ler("", &d));
+    CHECK(data_ler("5/3/2026", &d));
+    data_formatar(d, buf, sizeof buf);
+    CHECK(strcmp(buf, "05/03/2026") == 0);
+    data_ler("01/03/2026", &e);
+    CHECK(data_comparar(d, e) > 0 && data_comparar(e, d) < 0 && data_comparar(d, d) == 0);
+}
+
 int main(void) {
     teste_dinheiro();
+    teste_data();
     printf("%d verificações, %d falhas\n", total, falhas);
     return falhas ? 1 : 0;
 }
