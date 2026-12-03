@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "codigo.h"
 #include "data.h"
 #include "dinheiro.h"
 
@@ -59,8 +60,26 @@ static void teste_data(void) {
     CHECK(data_comparar(d, e) > 0 && data_comparar(e, d) < 0 && data_comparar(d, d) == 0);
 }
 
+static void teste_codigo(void) {
+    char pai[COD_MAX];
+    CHECK(codigo_valido("1") && codigo_valido("1.1.2") && codigo_valido("4.2.10"));
+    CHECK(!codigo_valido("") && !codigo_valido("0") && !codigo_valido("01"));
+    CHECK(!codigo_valido("1..2") && !codigo_valido("1.") && !codigo_valido(".1"));
+    CHECK(!codigo_valido("1.a") && !codigo_valido("1 .2") && !codigo_valido("-1"));
+    CHECK(!codigo_valido("1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1"));
+    CHECK(codigo_pai("1.1.2", pai, sizeof pai) && strcmp(pai, "1.1") == 0);
+    CHECK(!codigo_pai("1", pai, sizeof pai));
+    CHECK(codigo_comparar("1.2", "1.10") < 0);
+    CHECK(codigo_comparar("1", "1.1") < 0 && codigo_comparar("2", "1.9") > 0);
+    CHECK(codigo_comparar("1.1", "1.1") == 0);
+    CHECK(codigo_nivel("1") == 1 && codigo_nivel("1.1.2") == 3);
+    CHECK(codigo_descendente("1.1.2", "1") && codigo_descendente("1.1.2", "1.1"));
+    CHECK(!codigo_descendente("1.1.2", "1.1.2") && !codigo_descendente("1.10", "1.1"));
+}
+
 int main(void) {
     teste_dinheiro();
+    teste_codigo();
     teste_data();
     printf("%d verificações, %d falhas\n", total, falhas);
     return falhas ? 1 : 0;
