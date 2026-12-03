@@ -5,6 +5,7 @@
 #include "codigo.h"
 #include "contas.h"
 #include "data.h"
+#include "lancamento.h"
 #include "dinheiro.h"
 
 static int total = 0, falhas = 0;
@@ -126,8 +127,46 @@ static void teste_plano(void) {
     plano_destruir(p);
 }
 
+static void teste_lancamento(void) {
+    PlanoContas *p = plano_criar();
+    plano_adicionar(p, "4", "Despesa", CONTA_DESPESA);
+    plano_adicionar(p, "4.2", "Mercado", CONTA_DESPESA);
+    plano_adicionar(p, "2", "Passivo", CONTA_PASSIVO);
+    plano_adicionar(p, "2.1", "Cartão", CONTA_PASSIVO);
+    Lancamento l;
+    char erro[128];
+    lancamento_iniciar(&l);
+    data_ler("10/03/2026", &l.data);
+    strcpy(l.descricao, "Mercado");
+    CHECK(!lancamento_validar(&l, p, erro, sizeof erro)); /* sem partidas */
+    lancamento_adicionar_partida(&l, "4.2", NATUREZA_DEBITO, 12000);
+    lancamento_adicionar_partida(&l, "2.1", NATUREZA_CREDITO, 11999);
+    CHECK(!lancamento_validar(&l, p, erro, sizeof erro)); /* diferença de 1 centavo */
+    l.partidas[1].valor = 12000;
+    CHECK(lancamento_validar(&l, p, erro, sizeof erro));
+    l.partidas[1].valor = -12000;
+    CHECK(!lancamento_validar(&l, p, erro, sizeof erro)); /* valor negativo */
+    l.partidas[1].valor = 12000;
+    strcpy(l.partidas[1].conta, "9.9");
+    CHECK(!lancamento_validar(&l, p, erro, sizeof erro)); /* conta inexistente */
+    strcpy(l.partidas[1].conta, "2.1");
+    /* muitas partidas: o vetor cresce sozinho */
+    for (int i = 0; i < 100; i++) {
+        lancamento_adicionar_partida(&l, "4.2", NATUREZA_DEBITO, 100);
+        lancamento_adicionar_partida(&l, "2.1", NATUREZA_CREDITO, 100);
+    }
+    CHECK(l.n_partidas == 202 && lancamento_validar(&l, p, erro, sizeof erro));
+    Lancamento c;
+    CHECK(lancamento_copiar(&c, &l) && c.partidas != l.partidas && c.n_partidas == 202);
+    CHECK(lancamento_total(&c, NATUREZA_DEBITO) == 22000);
+    lancamento_liberar(&c);
+    lancamento_liberar(&l);
+    plano_destruir(p);
+}
+
 int main(void) {
     teste_dinheiro();
+    teste_lancamento();
     teste_plano();
     teste_codigo();
     teste_data();
