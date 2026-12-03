@@ -19,5 +19,10 @@ build:
 clean:
 	rm -rf build $(BIN)
 
-.PHONY: all clean
+# Testes unitários: compila tudo menos main.c junto com tests/test_unit.c
+test: $(filter-out build/main.o,$(OBJ)) | build
+	$(CC) $(CFLAGS) -Isrc -o build/test_unit tests/test_unit.c $(filter-out build/main.o,$(OBJ))
+	./build/test_unit
+
+.PHONY: all clean test
 -include $(OBJ:.o=.d)
