@@ -6,6 +6,7 @@
 #include "contas.h"
 #include "data.h"
 #include "lancamento.h"
+#include "razao.h"
 #include "dinheiro.h"
 
 static int total = 0, falhas = 0;
@@ -164,8 +165,35 @@ static void teste_lancamento(void) {
     plano_destruir(p);
 }
 
+static bool conta_visita(const Lancamento *l, void *ctx) {
+    (void)l;
+    (*(int *)ctx)++;
+    return true;
+}
+
+static void teste_razao_basico(void) {
+    Razao *r = razao_criar();
+    Lancamento l;
+    lancamento_iniciar(&l);
+    data_ler("01/01/2026", &l.data);
+    strcpy(l.descricao, "x");
+    lancamento_adicionar_partida(&l, "1", NATUREZA_DEBITO, 1);
+    lancamento_adicionar_partida(&l, "2", NATUREZA_CREDITO, 1);
+    for (int i = 0; i < 10000; i++) {
+        l.id = razao_gerar_id(r);
+        CHECK(razao_inserir(r, &l));
+    }
+    int visitas = 0;
+    razao_percorrer(r, conta_visita, &visitas);
+    CHECK(razao_tamanho(r) == 10000 && visitas == 10000);
+    CHECK(razao_buscar(r, 5000) != NULL && razao_buscar(r, 99999) == NULL);
+    lancamento_liberar(&l);
+    razao_destruir(r);
+}
+
 int main(void) {
     teste_dinheiro();
+    teste_razao_basico();
     teste_lancamento();
     teste_plano();
     teste_codigo();
