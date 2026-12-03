@@ -7,6 +7,7 @@
 #include "data.h"
 #include "lancamento.h"
 #include "razao.h"
+#include "sistema.h"
 #include "dinheiro.h"
 
 static int total = 0, falhas = 0;
@@ -191,8 +192,39 @@ static void teste_razao_basico(void) {
     razao_destruir(r);
 }
 
+static void teste_sistema(void) {
+    Sistema *s = sistema_criar();
+    char erro[128];
+    Dinheiro v;
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "1.1", "Carteira", CONTA_ATIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    sistema_criar_conta(s, "3.1", "Salário", CONTA_RECEITA);
+    sistema_criar_conta(s, "4", "Despesa", CONTA_DESPESA);
+    sistema_criar_conta(s, "4.1", "Mercado", CONTA_DESPESA);
+
+    Lancamento l;
+    lancamento_iniciar(&l);
+    data_ler("05/03/2026", &l.data);
+    strcpy(l.descricao, "Salário");
+    lancamento_adicionar_partida(&l, "1.1", NATUREZA_DEBITO, 300000);
+    lancamento_adicionar_partida(&l, "3.1", NATUREZA_CREDITO, 300000);
+    CHECK(sistema_registrar(s, &l, erro, sizeof erro));
+    CHECK(plano_saldo(sistema_plano(s), "1", &v) && v == 300000);
+    CHECK(plano_saldo(sistema_plano(s), "3", &v) && v == 300000);
+
+    /* lançamento inválido não altera nada */
+    l.partidas[1].valor = 1;
+    CHECK(!sistema_registrar(s, &l, erro, sizeof erro));
+    CHECK(razao_tamanho(sistema_razao(s)) == 1);
+    CHECK(plano_saldo(sistema_plano(s), "1", &v) && v == 300000);
+    lancamento_liberar(&l);
+    sistema_destruir(s);
+}
+
 int main(void) {
     teste_dinheiro();
+    teste_sistema();
     teste_razao_basico();
     teste_lancamento();
     teste_plano();
