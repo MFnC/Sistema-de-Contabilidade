@@ -4,7 +4,8 @@ Projeto da disciplina Programação C (COMP0512) — Turma T02 — 2026.2.
 
 ## Integrantes
 
-- (preencher: nome completo e usuário do GitHub de cada integrante)
+- João Eduardo Montenegro
+- Matheus Felipe Nascimento Costa
 
 ## Compilar e executar
 
