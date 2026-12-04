@@ -55,6 +55,102 @@ static void acao_saldo(Sistema *s) {
     printf("Saldo de %s %s [%s]: R$ %s\n", info.codigo, info.nome, tipo_nome(info.tipo), txt);
 }
 
+/* ---------- lançamentos ---------- */
+
+static void imprime_lancamento(const PlanoContas *plano, const Lancamento *l) {
+    char data[16], valor[32];
+    data_formatar(l->data, data, sizeof data);
+    printf("#%lu  %s  %s\n", l->id, data, l->descricao);
+    for (size_t i = 0; i < l->n_partidas; i++) {
+        const Partida *p = &l->partidas[i];
+        InfoConta info;
+        const char *nome = plano_obter(plano, p->conta, &info) ? info.nome : "?";
+        dinheiro_formatar(p->valor, valor, sizeof valor);
+        printf("      %c  %-8s %-28s %14s\n", p->natureza == NATUREZA_DEBITO ? 'D' : 'C', p->conta,
+               nome, valor);
+    }
+}
+
+/* Lê data, descrição e partidas. Retorna false se o usuário cancelar. */
+static bool ler_lancamento(const Sistema *s, Lancamento *l) {
+    char linha[LINHA_MAX], txt[64], txt2[64];
+
+    for (;;) {
+        if (!ler_linha("Data (dd/mm/aaaa, vazio cancela): ", linha, sizeof linha)) return false;
+        if (linha[0] == '\0') return false;
+        if (data_ler(linha, &l->data)) break;
+        puts("Data inválida.");
+    }
+    if (!ler_linha("Descrição: ", linha, sizeof linha)) return false;
+    if (strlen(linha) >= DESC_MAX) {
+        puts("Descrição longa demais.");
+        return false;
+    }
+    strcpy(l->descricao, linha);
+
+    puts("Partidas (deixe a conta vazia para encerrar):");
+    for (;;) {
+        char conta[LINHA_MAX];
+        InfoConta info;
+        Natureza nat;
+        Dinheiro valor;
+
+        if (!ler_linha("  Conta: ", conta, sizeof conta)) return false;
+        if (conta[0] == '\0') break;
+        if (!plano_obter(sistema_plano(s), conta, &info)) {
+            puts("  Conta inexistente.");
+            continue;
+        }
+        printf("  -> %s\n", info.nome);
+        if (!ler_linha("  Débito ou crédito (D/C): ", linha, sizeof linha)) return false;
+        if (strlen(linha) != 1 || (linha[0] != 'D' && linha[0] != 'd' && linha[0] != 'C' && linha[0] != 'c')) {
+            puts("  Digite D ou C.");
+            continue;
+        }
+        nat = (linha[0] == 'D' || linha[0] == 'd') ? NATUREZA_DEBITO : NATUREZA_CREDITO;
+        if (!ler_linha("  Valor (ex.: 120,50): ", linha, sizeof linha)) return false;
+        if (!dinheiro_ler(linha, &valor) || valor <= 0) {
+            puts("  Valor inválido (use um número positivo).");
+            continue;
+        }
+        if (!lancamento_adicionar_partida(l, info.codigo, nat, valor)) {
+            puts("  Memória insuficiente.");
+            return false;
+        }
+        dinheiro_formatar(lancamento_total(l, NATUREZA_DEBITO), txt, sizeof txt);
+        dinheiro_formatar(lancamento_total(l, NATUREZA_CREDITO), txt2, sizeof txt2);
+        printf("  (débitos %s | créditos %s)\n", txt, txt2);
+    }
+    return true;
+}
+
+static void acao_registrar(Sistema *s) {
+    Lancamento l;
+    char erro[160];
+    lancamento_iniciar(&l);
+    if (ler_lancamento(s, &l)) {
+        if (sistema_registrar(s, &l, erro, sizeof erro)) puts("Lançamento registrado.");
+        else printf("Lançamento rejeitado: %s.\n", erro);
+    } else {
+        puts("Operação cancelada.");
+    }
+    lancamento_liberar(&l);
+}
+
+static bool visita_lancamento(const Lancamento *l, void *ctx) {
+    imprime_lancamento((const PlanoContas *)ctx, l);
+    return true;
+}
+
+static void acao_listar_lancamentos(Sistema *s) {
+    if (razao_tamanho(sistema_razao(s)) == 0) {
+        puts("Nenhum lançamento registrado.");
+        return;
+    }
+    printf("--- %zu lançamento(s) ---\n", razao_tamanho(sistema_razao(s)));
+    razao_percorrer(sistema_razao(s), visita_lancamento, (void *)sistema_plano(s));
+}
+
 /* ---------- menu ---------- */
 
 typedef struct {
@@ -66,6 +162,8 @@ typedef struct {
 static const ItemMenu MENU[] = {
     {"1", "Criar conta", acao_criar_conta},
     {"2", "Listar plano de contas", acao_listar_plano},
+    {"3", "Registrar lançamento", acao_registrar},
+    {"4", "Listar lançamentos", acao_listar_lancamentos},
     {"5", "Saldo de uma conta", acao_saldo},
     {"0", "Sair", NULL},
 };
