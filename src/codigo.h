@@ -27,4 +27,8 @@ int codigo_nivel(const char *codigo);
  * ("1.1.2" é descendente de "1" e de "1.1", mas não de "1.1.2" nem de "1.10"). */
 bool codigo_descendente(const char *codigo, const char *ancestral);
 
+/* Converte o código em seus segmentos numéricos ("1.1.2" -> {1,1,2}).
+ * Retorna a quantidade (0 se inválido). */
+int codigo_segmentos(const char *codigo, long *segmentos, int max);
+
 #endif

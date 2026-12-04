@@ -55,6 +55,24 @@ static void acao_saldo(Sistema *s) {
     printf("Saldo de %s %s [%s]: R$ %s\n", info.codigo, info.nome, tipo_nome(info.tipo), txt);
 }
 
+/* Relatório de saldos: árvore completa, indentada por nível, com saldo agregado. */
+static void imprime_conta_com_saldo(const InfoConta *c, int nivel, Dinheiro saldo, void *ctx) {
+    (void)ctx;
+    char esquerda[COD_MAX + NOME_MAX + 64], valor[32];
+    snprintf(esquerda, sizeof esquerda, "%*s%s  %s", 2 * (nivel - 1), "", c->codigo, c->nome);
+    dinheiro_formatar(saldo, valor, sizeof valor);
+    printf("%-52s %16s\n", esquerda, valor);
+}
+
+static void acao_relatorio_saldos(Sistema *s) {
+    if (plano_tamanho(sistema_plano(s)) == 0) {
+        puts("Plano de contas vazio.");
+        return;
+    }
+    puts("--- Saldos por conta (agregados com as subcontas) ---");
+    plano_percorrer(sistema_plano(s), imprime_conta_com_saldo, NULL);
+}
+
 /* ---------- lançamentos ---------- */
 
 static void imprime_lancamento(const PlanoContas *plano, const Lancamento *l) {
@@ -165,6 +183,7 @@ static const ItemMenu MENU[] = {
     {"3", "Registrar lançamento", acao_registrar},
     {"4", "Listar lançamentos", acao_listar_lancamentos},
     {"5", "Saldo de uma conta", acao_saldo},
+    {"6", "Relatório de saldos (árvore de contas)", acao_relatorio_saldos},
     {"0", "Sair", NULL},
 };
 

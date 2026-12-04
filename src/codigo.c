@@ -66,3 +66,11 @@ bool codigo_descendente(const char *codigo, const char *ancestral) {
     size_t la = strlen(ancestral);
     return strlen(codigo) > la && strncmp(codigo, ancestral, la) == 0 && codigo[la] == '.';
 }
+
+int codigo_segmentos(const char *codigo, long *segmentos, int max) {
+    if (!codigo_valido(codigo)) return 0;
+    int n = 0;
+    const char *p = codigo;
+    while (*p && n < max) segmentos[n++] = proximo_segmento(&p);
+    return n;
+}

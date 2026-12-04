@@ -76,6 +76,9 @@ static void teste_codigo(void) {
     CHECK(codigo_comparar("1.2", "1.10") < 0);
     CHECK(codigo_comparar("1", "1.1") < 0 && codigo_comparar("2", "1.9") > 0);
     CHECK(codigo_comparar("1.1", "1.1") == 0);
+    long seg[MAX_NIVEIS];
+    CHECK(codigo_segmentos("4.2.10", seg, MAX_NIVEIS) == 3 && seg[2] == 10);
+    CHECK(codigo_segmentos("4..2", seg, MAX_NIVEIS) == 0);
     CHECK(codigo_nivel("1") == 1 && codigo_nivel("1.1.2") == 3);
     CHECK(codigo_descendente("1.1.2", "1") && codigo_descendente("1.1.2", "1.1"));
     CHECK(!codigo_descendente("1.1.2", "1.1.2") && !codigo_descendente("1.10", "1.1"));
@@ -126,6 +129,22 @@ static void teste_plano(void) {
     CHECK(!plano_saldo(p, "7", &s));
     CHECK(plano_movimentar(p, "1.1.2", NATUREZA_DEBITO, -10000));
     CHECK(plano_saldo(p, "1", &s) && s == 5000);
+    plano_destruir(p);
+}
+
+/* hierarquia profunda: o saldo do topo agrega qualquer profundidade */
+static void teste_plano_profundo(void) {
+    PlanoContas *p = plano_criar();
+    char cod[COD_MAX] = "1";
+    Dinheiro s;
+    CHECK(plano_adicionar(p, "1", "N1", CONTA_ATIVO) == PLANO_OK);
+    for (int nivel = 2; nivel <= MAX_NIVEIS; nivel++) {
+        strcat(cod, ".1");
+        CHECK(plano_adicionar(p, cod, "Nx", CONTA_ATIVO) == PLANO_OK);
+    }
+    CHECK(plano_movimentar(p, cod, NATUREZA_DEBITO, 777));
+    CHECK(plano_saldo(p, "1", &s) && s == 777);
+    CHECK(plano_saldo(p, cod, &s) && s == 777);
     plano_destruir(p);
 }
 
@@ -224,12 +243,13 @@ static void teste_sistema(void) {
 
 int main(void) {
     teste_dinheiro();
-    teste_sistema();
-    teste_razao_basico();
-    teste_lancamento();
-    teste_plano();
-    teste_codigo();
     teste_data();
+    teste_codigo();
+    teste_plano();
+    teste_plano_profundo();
+    teste_lancamento();
+    teste_razao_basico();
+    teste_sistema();
     printf("%d verificações, %d falhas\n", total, falhas);
     return falhas ? 1 : 0;
 }
