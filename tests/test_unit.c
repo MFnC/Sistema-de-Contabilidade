@@ -193,6 +193,88 @@ static bool conta_visita(const Lancamento *l, void *ctx) {
     return true;
 }
 
+/* ---- razão cronológico ---- */
+typedef struct {
+    Data anterior;
+    bool primeiro;
+    bool ordenado;
+    int n;
+} CtxOrdem;
+
+static bool confere_ordem(const Lancamento *l, void *ctx) {
+    CtxOrdem *c = ctx;
+    if (!c->primeiro && data_comparar(c->anterior, l->data) > 0) c->ordenado = false;
+    c->anterior = l->data;
+    c->primeiro = false;
+    c->n++;
+    return true;
+}
+
+static bool razao_ordenado(const Razao *r, int *n) {
+    CtxOrdem c = {{0, 0, 0}, true, true, 0};
+    razao_percorrer(r, confere_ordem, &c);
+    if (n) *n = c.n;
+    return c.ordenado;
+}
+
+static bool coleta_ids(const Lancamento *l, void *ctx) {
+    char *dst = ctx;
+    char tmp[16];
+    snprintf(tmp, sizeof tmp, "%lu,", l->id);
+    strcat(dst, tmp);
+    return true;
+}
+
+static void teste_razao_cronologico(void) {
+    Razao *r = razao_criar();
+    Lancamento l, removido, antigo;
+    char ids[128] = "";
+    int n;
+    lancamento_iniciar(&l);
+    strcpy(l.descricao, "x");
+    lancamento_adicionar_partida(&l, "1", NATUREZA_DEBITO, 1);
+    lancamento_adicionar_partida(&l, "2", NATUREZA_CREDITO, 1);
+
+    /* ordem de chegada: março, janeiro (retroativo), fevereiro, março (empate) */
+    const char *datas[] = {"10/03/2026", "05/01/2026", "20/02/2026", "10/03/2026"};
+    for (int i = 0; i < 4; i++) {
+        data_ler(datas[i], &l.data);
+        l.id = razao_gerar_id(r);
+        CHECK(razao_inserir(r, &l));
+    }
+    razao_percorrer(r, coleta_ids, ids);
+    CHECK(strcmp(ids, "2,3,1,4,") == 0); /* empate: 1 antes de 4 (ordem de inserção) */
+
+    /* remover */
+    CHECK(razao_remover(r, 3, &removido) && removido.id == 3 && razao_tamanho(r) == 3);
+    lancamento_liberar(&removido);
+    CHECK(!razao_remover(r, 3, &removido) && razao_buscar(r, 3) == NULL);
+
+    /* substituir mudando a data: o lançamento 2 (janeiro) vai para abril */
+    data_ler("01/04/2026", &l.data);
+    l.id = 2;
+    CHECK(razao_substituir(r, &l, &antigo) && antigo.data.mes == 1);
+    lancamento_liberar(&antigo);
+    ids[0] = '\0';
+    razao_percorrer(r, coleta_ids, ids);
+    CHECK(strcmp(ids, "1,4,2,") == 0);
+    CHECK(!razao_substituir(r, &(Lancamento){.id = 999}, &antigo));
+
+    /* estresse: 10.000 lançamentos com datas pseudo-aleatórias (muitos retroativos) */
+    unsigned long x = 12345;
+    for (int i = 0; i < 10000; i++) {
+        x = x * 1103515245UL + 12345UL;
+        l.data.ano = 2025 + (int)((x >> 16) % 2);
+        l.data.mes = 1 + (int)((x >> 8) % 12);
+        l.data.dia = 1 + (int)((x >> 4) % 28);
+        l.id = razao_gerar_id(r);
+        razao_inserir(r, &l);
+    }
+    CHECK(razao_ordenado(r, &n) && n == 10003 && razao_tamanho(r) == 10003);
+    lancamento_liberar(&l);
+    razao_destruir(r);
+}
+
 static void teste_razao_basico(void) {
     Razao *r = razao_criar();
     Lancamento l;
@@ -276,6 +358,7 @@ int main(void) {
     teste_plano_profundo();
     teste_lancamento();
     teste_razao_basico();
+    teste_razao_cronologico();
     teste_sistema();
     teste_pilha();
     printf("%d verificações, %d falhas\n", total, falhas);
