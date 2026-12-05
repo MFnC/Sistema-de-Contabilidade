@@ -5,6 +5,7 @@
 
 #include "codigo.h"
 #include "contas.h"
+#include "extrato.h"
 #include "data.h"
 #include "lancamento.h"
 #include "pilha.h"
@@ -331,6 +332,52 @@ static void conta_liberacao(void *e) {
     liberados++;
 }
 
+static void teste_extrato(void) {
+    Sistema *s = sistema_criar();
+    char erro[128];
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "1.1", "Carteira", CONTA_ATIVO);
+    sistema_criar_conta(s, "1.2", "Banco", CONTA_ATIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    /* 6 lançamentos fora de ordem; os de valor ímpar tocam 1.1, os pares tocam 1.2 */
+    const char *datas[] = {"10/03/2026", "01/01/2026", "15/02/2026", "20/01/2026", "05/04/2026", "01/03/2026"};
+    for (int i = 0; i < 6; i++) {
+        Lancamento l;
+        lancamento_iniciar(&l);
+        data_ler(datas[i], &l.data);
+        strcpy(l.descricao, "r");
+        lancamento_adicionar_partida(&l, i % 2 == 0 ? "1.1" : "1.2", NATUREZA_DEBITO, 100 * (i + 1));
+        lancamento_adicionar_partida(&l, "3", NATUREZA_CREDITO, 100 * (i + 1));
+        CHECK(sistema_registrar(s, &l, erro, sizeof erro));
+        lancamento_liberar(&l);
+    }
+    /* conta 1.1: i=0 (10/03), 2 (15/02), 4 (05/04) -> cronológico: 15/02, 10/03, 05/04 */
+    Data d = {0, 0, 0};
+    Extrato *e = extrato_abrir(s, "1.1", false, d);
+    CHECK(e != NULL && extrato_atual(e)->data.mes == 4); /* começa no mais recente */
+    CHECK(!extrato_avancar(e));
+    CHECK(extrato_retroceder(e) && extrato_atual(e)->data.mes == 3);
+    CHECK(extrato_retroceder(e) && extrato_atual(e)->data.mes == 2);
+    CHECK(!extrato_retroceder(e) && extrato_atual(e)->data.mes == 2); /* não perdeu a posição */
+    CHECK(extrato_avancar(e) && extrato_atual(e)->data.mes == 3);
+    CHECK(extrato_efeito(e, extrato_atual(e)) == 100);
+    extrato_fechar(e);
+    /* a partir de uma data no meio (01/03 não toca 1.1: vai para o seguinte, 10/03) */
+    data_ler("01/03/2026", &d);
+    e = extrato_abrir(s, "1.1", true, d);
+    CHECK(e != NULL && extrato_atual(e)->data.mes == 3 && extrato_atual(e)->data.dia == 10);
+    extrato_fechar(e);
+    /* a conta pai enxerga os lançamentos das subcontas; conta inexistente => NULL */
+    e = extrato_abrir(s, "1", false, d);
+    int n = 1;
+    extrato_ir_fim(e);
+    while (extrato_retroceder(e)) n++;
+    CHECK(n == 6);
+    extrato_fechar(e);
+    CHECK(extrato_abrir(s, "9", false, d) == NULL);
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -361,6 +408,7 @@ int main(void) {
     teste_razao_cronologico();
     teste_sistema();
     teste_pilha();
+    teste_extrato();
     printf("%d verificações, %d falhas\n", total, falhas);
     return falhas ? 1 : 0;
 }

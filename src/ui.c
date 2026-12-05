@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "entrada.h"
+#include "extrato.h"
 
 /* ---------- ações ---------- */
 
@@ -169,6 +170,49 @@ static void acao_listar_lancamentos(Sistema *s) {
     razao_percorrer(sistema_razao(s), visita_lancamento, (void *)sistema_plano(s));
 }
 
+/* Extrato navegável: avança/retrocede lançamento a lançamento a partir de qualquer data. */
+static void acao_extrato(Sistema *s) {
+    char cod[LINHA_MAX], linha[LINHA_MAX], valor[32];
+    Data inicio = {0, 0, 0};
+    bool usar_data = false;
+
+    if (!ler_linha("Código da conta: ", cod, sizeof cod)) return;
+    if (!ler_linha("Começar na data (dd/mm/aaaa; vazio = mais recente): ", linha, sizeof linha)) return;
+    if (linha[0] != '\0') {
+        if (!data_ler(linha, &inicio)) {
+            puts("Data inválida.");
+            return;
+        }
+        usar_data = true;
+    }
+    Extrato *e = extrato_abrir(s, cod, usar_data, inicio);
+    if (e == NULL) {
+        puts("Conta inexistente.");
+        return;
+    }
+    if (extrato_atual(e) == NULL) {
+        puts("Esta conta não tem lançamentos.");
+        extrato_fechar(e);
+        return;
+    }
+    for (;;) {
+        const Lancamento *l = extrato_atual(e);
+        imprime_lancamento(sistema_plano(s), l);
+        dinheiro_formatar(extrato_efeito(e, l), valor, sizeof valor);
+        printf("      efeito em %s: %s\n", cod, valor);
+        if (!ler_linha("[n] próximo  [p] anterior  [i] início  [f] fim  [q] sair > ", linha, sizeof linha)) break;
+        if (strcmp(linha, "q") == 0) break;
+        else if (strcmp(linha, "n") == 0) {
+            if (!extrato_avancar(e)) puts("(já é o lançamento mais recente da conta)");
+        } else if (strcmp(linha, "p") == 0) {
+            if (!extrato_retroceder(e)) puts("(já é o lançamento mais antigo da conta)");
+        } else if (strcmp(linha, "i") == 0) extrato_ir_inicio(e);
+        else if (strcmp(linha, "f") == 0) extrato_ir_fim(e);
+        else puts("Comando inválido.");
+    }
+    extrato_fechar(e);
+}
+
 /* ---------- menu ---------- */
 
 typedef struct {
@@ -184,6 +228,7 @@ static const ItemMenu MENU[] = {
     {"4", "Listar lançamentos", acao_listar_lancamentos},
     {"5", "Saldo de uma conta", acao_saldo},
     {"6", "Relatório de saldos (árvore de contas)", acao_relatorio_saldos},
+    {"7", "Extrato navegável de uma conta", acao_extrato},
     {"0", "Sair", NULL},
 };
 

@@ -36,4 +36,26 @@ size_t razao_tamanho(const Razao *r);
 typedef bool (*RazaoVisitante)(const Lancamento *l, void *ctx);
 void razao_percorrer(const Razao *r, RazaoVisitante visitar, void *ctx);
 
+/* ---- Cursor (iterador) bidirecional ----
+ * Permite navegar no tempo a partir de qualquer ponto: avançar e retroceder são
+ * O(1), pois cada nó conhece seu anterior e seu próximo. O cursor fica inválido
+ * se o lançamento onde ele está for removido: reposicione-o após alterações. */
+typedef struct RazaoIter RazaoIter;
+
+RazaoIter *razao_iter_criar(const Razao *r); /* começa no último lançamento */
+void razao_iter_destruir(RazaoIter *it);
+void razao_iter_atribuir(RazaoIter *destino, const RazaoIter *origem);
+
+void razao_iter_ir_inicio(RazaoIter *it);
+void razao_iter_ir_fim(RazaoIter *it);
+/* Posiciona no primeiro lançamento com data >= `d`. Se todos forem anteriores,
+ * fica no último e retorna false. */
+bool razao_iter_ir_data(RazaoIter *it, Data d);
+
+/* Lançamento sob o cursor, ou NULL se o razão está vazio. */
+const Lancamento *razao_iter_atual(const RazaoIter *it);
+/* Move o cursor; retorna false (sem mover) se não há vizinho nessa direção. */
+bool razao_iter_proximo(RazaoIter *it);
+bool razao_iter_anterior(RazaoIter *it);
+
 #endif

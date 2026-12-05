@@ -122,3 +122,61 @@ void razao_percorrer(const Razao *r, RazaoVisitante visitar, void *ctx) {
     for (const No *no = r->cabeca; no != NULL; no = no->prox)
         if (!visitar(&no->lanc, ctx)) return;
 }
+
+/* ---------- cursor ---------- */
+
+struct RazaoIter {
+    const Razao *razao;
+    const No *atual;
+};
+
+RazaoIter *razao_iter_criar(const Razao *r) {
+    RazaoIter *it = malloc(sizeof *it);
+    if (it == NULL) return NULL;
+    it->razao = r;
+    it->atual = r->cauda;
+    return it;
+}
+
+void razao_iter_destruir(RazaoIter *it) {
+    free(it);
+}
+
+void razao_iter_atribuir(RazaoIter *destino, const RazaoIter *origem) {
+    *destino = *origem;
+}
+
+void razao_iter_ir_inicio(RazaoIter *it) {
+    it->atual = it->razao->cabeca;
+}
+
+void razao_iter_ir_fim(RazaoIter *it) {
+    it->atual = it->razao->cauda;
+}
+
+bool razao_iter_ir_data(RazaoIter *it, Data d) {
+    for (const No *no = it->razao->cabeca; no != NULL; no = no->prox) {
+        if (data_comparar(no->lanc.data, d) >= 0) {
+            it->atual = no;
+            return true;
+        }
+    }
+    it->atual = it->razao->cauda;
+    return false;
+}
+
+const Lancamento *razao_iter_atual(const RazaoIter *it) {
+    return it->atual ? &it->atual->lanc : NULL;
+}
+
+bool razao_iter_proximo(RazaoIter *it) {
+    if (it->atual == NULL || it->atual->prox == NULL) return false;
+    it->atual = it->atual->prox;
+    return true;
+}
+
+bool razao_iter_anterior(RazaoIter *it) {
+    if (it->atual == NULL || it->atual->ant == NULL) return false;
+    it->atual = it->atual->ant;
+    return true;
+}
