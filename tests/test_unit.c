@@ -1,11 +1,13 @@
 /* Testes unitários simples. Execute com: make test */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "codigo.h"
 #include "contas.h"
 #include "data.h"
 #include "lancamento.h"
+#include "pilha.h"
 #include "razao.h"
 #include "sistema.h"
 #include "dinheiro.h"
@@ -241,6 +243,31 @@ static void teste_sistema(void) {
     sistema_destruir(s);
 }
 
+static int liberados = 0;
+static void conta_liberacao(void *e) {
+    free(e);
+    liberados++;
+}
+
+static void teste_pilha(void) {
+    Pilha *p = pilha_criar(conta_liberacao);
+    CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
+    for (int i = 1; i <= 5; i++) {
+        int *v = malloc(sizeof *v);
+        *v = i;
+        CHECK(pilha_empilhar(p, v));
+    }
+    CHECK(pilha_tamanho(p) == 5 && *(int *)pilha_topo(p) == 5);
+    int *a = pilha_desempilhar(p);
+    int *b = pilha_desempilhar(p);
+    CHECK(*a == 5 && *b == 4 && pilha_tamanho(p) == 3); /* ordem inversa */
+    free(a);
+    free(b);
+    pilha_limpar(p);
+    CHECK(pilha_vazia(p) && liberados == 3);
+    pilha_destruir(p);
+}
+
 int main(void) {
     teste_dinheiro();
     teste_data();
@@ -250,6 +277,7 @@ int main(void) {
     teste_lancamento();
     teste_razao_basico();
     teste_sistema();
+    teste_pilha();
     printf("%d verificações, %d falhas\n", total, falhas);
     return falhas ? 1 : 0;
 }
