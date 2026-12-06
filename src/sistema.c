@@ -170,23 +170,16 @@ bool sistema_remover(Sistema *s, unsigned long id, char *erro, size_t n) {
     return true;
 }
 
-bool sistema_editar(Sistema *s, unsigned long id, const Lancamento *novo, char *erro, size_t n) {
-    if (razao_buscar(s->razao, id) == NULL) {
-        if (erro != NULL && n > 0) snprintf(erro, n, "lançamento #%lu não existe", id);
-        return false;
-    }
-    if (!lancamento_validar(novo, s->plano, erro, n)) return false;
-
-    Lancamento nova_versao = *novo; /* cópia rasa para fixar o id */
-    nova_versao.id = id;
-
+/* Troca (com histórico) o lançamento de mesmo id por `nova_versao`, que já deve
+ * estar validado e conter o id e os atributos finais. */
+static bool substituir_com_historico(Sistema *s, const Lancamento *nova_versao, char *erro, size_t n) {
     Comando *c = novo_comando(CMD_EDITAR);
-    if (c == NULL || !lancamento_copiar(&c->depois, &nova_versao)) {
+    if (c == NULL || !lancamento_copiar(&c->depois, nova_versao)) {
         if (c != NULL) liberar_comando(c);
         msg(erro, n, "memória insuficiente");
         return false;
     }
-    if (!substituir_efetivo(s, &nova_versao, &c->antes)) {
+    if (!substituir_efetivo(s, nova_versao, &c->antes)) {
         liberar_comando(c);
         msg(erro, n, "memória insuficiente");
         return false;
@@ -199,6 +192,41 @@ bool sistema_editar(Sistema *s, unsigned long id, const Lancamento *novo, char *
         return false;
     }
     return true;
+}
+
+bool sistema_editar(Sistema *s, unsigned long id, const Lancamento *novo, char *erro, size_t n) {
+    const Lancamento *atual = razao_buscar(s->razao, id);
+    if (atual == NULL) {
+        if (erro != NULL && n > 0) snprintf(erro, n, "lançamento #%lu não existe", id);
+        return false;
+    }
+    if (!lancamento_validar(novo, s->plano, erro, n)) return false;
+
+    Lancamento nova_versao = *novo; /* cópia rasa para fixar id e atributos */
+    nova_versao.id = id;
+    nova_versao.atributos = atual->atributos; /* editar o conteúdo não apaga as marcações */
+    return substituir_com_historico(s, &nova_versao, erro, n);
+}
+
+bool sistema_alterar_atributos(Sistema *s, unsigned long id, Atributos ligar, Atributos desligar,
+                               Atributos alternar, char *erro, size_t n) {
+    const Lancamento *atual = razao_buscar(s->razao, id);
+    if (atual == NULL) {
+        if (erro != NULL && n > 0) snprintf(erro, n, "lançamento #%lu não existe", id);
+        return false;
+    }
+    if (((ligar | desligar | alternar) & ~ATR_TODOS) != 0) {
+        msg(erro, n, "atributos inválidos");
+        return false;
+    }
+    Atributos novos = ((atual->atributos | ligar) & ~desligar) ^ alternar;
+    if (novos == atual->atributos) {
+        msg(erro, n, "nenhuma mudança: o lançamento já está assim");
+        return false;
+    }
+    Lancamento nova_versao = *atual; /* cópia rasa; substituir_com_historico copia o que precisa */
+    nova_versao.atributos = novos;
+    return substituir_com_historico(s, &nova_versao, erro, n);
 }
 
 /* ---- desfazer / refazer ---- */
@@ -278,7 +306,10 @@ bool sistema_agendar(Sistema *s, const Lancamento *l, char *erro, size_t n) {
                      "(para datas passadas ou de hoje, registre o lançamento normalmente)");
         return false;
     }
-    if (!agenda_inserir(s->agenda, l)) {
+    Lancamento agendado = *l; /* cópia rasa; a agenda faz a cópia profunda */
+    agendado.id = 0;          /* só ganha id quando for efetivado */
+    agendado.atributos = atr_ligar(l->atributos, ATR_AGENDADO);
+    if (!agenda_inserir(s->agenda, &agendado)) {
         msg(erro, n, "memória insuficiente");
         return false;
     }

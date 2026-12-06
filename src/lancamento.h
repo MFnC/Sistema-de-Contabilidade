@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "atributos.h"
 #include "contas.h"
 #include "data.h"
 #include "dinheiro.h"
@@ -21,6 +22,7 @@ typedef struct {
     unsigned long id;
     Data data;
     char descricao[DESC_MAX];
+    Atributos atributos; /* máscara de bits: ver atributos.h */
     Partida *partidas;
     size_t n_partidas;
     size_t cap_partidas;

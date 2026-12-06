@@ -46,8 +46,14 @@ bool sistema_avancar_data(Sistema *s, Data nova, size_t *efetivados, char *erro,
 bool sistema_remover(Sistema *s, unsigned long id, char *erro, size_t n);
 
 /* Troca o conteúdo do lançamento `id` por `novo` (data, descrição e partidas),
- * mantendo o id (desfazível). `novo` é validado antes; nada muda se falhar. */
+ * mantendo o id e os atributos que ele já tinha (desfazível). `novo` é validado antes; nada muda se falhar. */
 bool sistema_editar(Sistema *s, unsigned long id, const Lancamento *novo, char *erro, size_t n);
+
+/* Liga/desliga/alterna atributos do lançamento `id` com operações bit-a-bit:
+ * novo = ((atual | ligar) & ~desligar) ^ alternar. Desfazível (é uma edição).
+ * Retorna false se o id não existe, se houver bits inválidos ou se nada mudar. */
+bool sistema_alterar_atributos(Sistema *s, unsigned long id, Atributos ligar, Atributos desligar,
+                               Atributos alternar, char *erro, size_t n);
 
 /* Desfaz a última inclusão/edição/remoção. Em `descricao` vai o que foi desfeito
  * (ou o motivo de não haver o que desfazer). Qualquer nova operação do usuário

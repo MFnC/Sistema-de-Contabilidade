@@ -546,6 +546,7 @@ static void teste_agendamentos(void) {
     CHECK(razao_buscar(sistema_razao(s), 2)->partidas[0].valor == 1000);
     CHECK(razao_buscar(sistema_razao(s), 3)->data.mes == 5);
     CHECK(data_comparar(sistema_data_atual(s), maio) == 0);
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == ATR_AGENDADO); /* a origem fica marcada */
     CHECK(sistema_avancar_data(s, julho, &feitos, erro, sizeof erro) && feitos == 1 && saldo(s, "1") == 1600);
     CHECK(agenda_vazia(sistema_agenda(s)));
     sistema_destruir(s);
@@ -598,6 +599,62 @@ static void teste_atributos(void) {
     CHECK(!atr_ler_expressao("+", &lig, &des, &alt, erro, sizeof erro));
 }
 
+static void teste_atributos_no_sistema(void) {
+    Sistema *s = sistema_criar();
+    char erro[160], msg[160];
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    CHECK(registra(s, "01/03/2026", "1", "3", 1000)); /* #1 */
+    CHECK(registra(s, "02/03/2026", "1", "3", 2000)); /* #2 */
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == ATR_NENHUM);
+
+    CHECK(sistema_alterar_atributos(s, 1, ATR_IMPORTADO | ATR_REVISAO, 0, 0, erro, sizeof erro));
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == (ATR_IMPORTADO | ATR_REVISAO));
+    CHECK(razao_buscar(sistema_razao(s), 2)->atributos == ATR_NENHUM); /* independentes */
+    CHECK(sistema_alterar_atributos(s, 1, ATR_CONCILIADO, ATR_REVISAO, 0, erro, sizeof erro));
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == (ATR_IMPORTADO | ATR_CONCILIADO));
+    CHECK(sistema_alterar_atributos(s, 1, 0, 0, ATR_IMPORTADO | ATR_ESTORNADO, erro, sizeof erro));
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == (ATR_CONCILIADO | ATR_ESTORNADO));
+
+    /* sem mudança, id inexistente e bits inválidos são recusados */
+    CHECK(!sistema_alterar_atributos(s, 1, ATR_CONCILIADO, 0, 0, erro, sizeof erro));
+    CHECK(!sistema_alterar_atributos(s, 99, ATR_CONCILIADO, 0, 0, erro, sizeof erro));
+    CHECK(!sistema_alterar_atributos(s, 1, 1u << 20, 0, 0, erro, sizeof erro));
+
+    /* saldos não mudam por causa dos atributos */
+    CHECK(saldo(s, "1") == 3000);
+
+    /* editar o conteúdo preserva os atributos */
+    Lancamento novo;
+    lancamento_iniciar(&novo);
+    data_ler("03/03/2026", &novo.data);
+    strcpy(novo.descricao, "editado");
+    lancamento_adicionar_partida(&novo, "1", NATUREZA_DEBITO, 500);
+    lancamento_adicionar_partida(&novo, "3", NATUREZA_CREDITO, 500);
+    CHECK(sistema_editar(s, 1, &novo, erro, sizeof erro));
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == (ATR_CONCILIADO | ATR_ESTORNADO));
+    lancamento_liberar(&novo);
+
+    /* alterar atributos é desfazível; desfaz edição e depois as 3 alterações */
+    CHECK(sistema_desfazer(s, msg, sizeof msg)); /* desfaz a edição */
+    CHECK(sistema_desfazer(s, msg, sizeof msg));
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == (ATR_IMPORTADO | ATR_CONCILIADO));
+    CHECK(sistema_refazer(s, msg, sizeof msg));
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == (ATR_CONCILIADO | ATR_ESTORNADO));
+
+    /* lançamento com bit inválido é rejeitado na validação */
+    Lancamento l;
+    lancamento_iniciar(&l);
+    data_ler("04/03/2026", &l.data);
+    strcpy(l.descricao, "x");
+    l.atributos = 1u << 9;
+    lancamento_adicionar_partida(&l, "1", NATUREZA_DEBITO, 1);
+    lancamento_adicionar_partida(&l, "3", NATUREZA_CREDITO, 1);
+    CHECK(!sistema_registrar(s, &l, erro, sizeof erro));
+    lancamento_liberar(&l);
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -629,6 +686,7 @@ int main(void) {
     teste_sistema();
     teste_pilha();
     teste_atributos();
+    teste_atributos_no_sistema();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();

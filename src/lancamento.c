@@ -59,6 +59,10 @@ bool lancamento_validar(const Lancamento *l, const PlanoContas *plano, char *err
         erro_msg(erro, n, "%s", "data inválida");
         return false;
     }
+    if ((l->atributos & ~ATR_TODOS) != 0) {
+        erro_msg(erro, n, "%s", "atributos inválidos");
+        return false;
+    }
     if (l->descricao[0] == '\0') {
         erro_msg(erro, n, "%s", "descrição vazia");
         return false;
