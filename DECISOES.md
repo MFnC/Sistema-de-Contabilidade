@@ -78,6 +78,117 @@ Sejam `n` = nº de contas, `m` = nº de lançamentos, `p` = partidas do lançame
 | Listar lançamentos | O(m · p) |
 | Buscar lançamento por id | O(m) |
 
+---
+
+## Fase 2 — O razão vivo: histórico, correções e hierarquia
+
+### (a) Estruturas escolhidas (e o que mudou desde a Fase 1)
+
+| Necessidade | Estrutura | Módulo |
+|---|---|---|
+| Lançamentos sempre em ordem de data, com retroativos | **lista duplamente encadeada** ordenada por data (era vetor) | `razao.c` |
+| Extrato navegável nos dois sentidos | **cursor** (`RazaoIter`) sobre a lista dupla | `razao.c`, `extrato.c` |
+| Desfazer / refazer | **duas pilhas** (lista encadeada) de *comandos* | `pilha.c`, `sistema.c` |
+| Lançamentos agendados | **fila de prioridade: heap binário** em vetor dinâmico | `agenda.c` |
+| Plano de contas e saldos hierárquicos | **árvore** filho-primeiro/irmão-seguinte (era vetor), com recursão | `contas.c` |
+
+Todas as coleções centrais (`PlanoContas`, `Razao`, `RazaoIter`, `Pilha`,
+`Agenda`, `Extrato`, `Sistema`) são **TADs opacos**: o `.h` expõe só o tipo e as
+operações; a `struct` fica no `.c`. Como `PlanoContas` e `Razao` já eram opacos
+desde a Fase 1, trocar vetor por árvore/lista **não exigiu alterar nenhum módulo
+cliente** (a UI e o `sistema.c` seguem iguais) — é a vantagem prática do TAD.
+
+### (b) Por que essas e não as alternativas
+
+**Razão cronológico → lista dupla (e não vetor ordenado).** O requisito proíbe
+deslocar/copiar os registros existentes ao inserir um lançamento antigo no meio
+de milhares. No vetor, inserir no meio exige `memmove` de todos os posteriores
+(O(m)). Na lista, inserir é só religar 4 ponteiros depois de achar a posição.
+A busca da posição começa pela **cauda**, porque a maioria dos lançamentos é
+recente: custa O(k), onde k é o número de lançamentos com data posterior ao novo
+(para um lançamento "de hoje" k = 0, ou seja, O(1)). Datas iguais mantêm a ordem
+de inserção (estável). *Alternativa considerada:* árvore balanceada (AVL/rubro-
+negra) daria O(log m) para localizar a posição, mas complica a navegação
+sequencial (precisa de sucessor/antecessor) e não traz ganho relevante dado o
+padrão de acesso (quase tudo é recente). Fica como evolução possível.
+
+**Extrato navegável → cursor sobre lista dupla.** "Retroceder sem percorrer tudo
+desde o início" é exatamente o que um ponteiro `ant` dá: avançar e retroceder são
+O(1) por passo, a partir de qualquer ponto. Uma lista *simples* obrigaria a
+recomeçar do início para voltar um lançamento (O(m)). O extrato de uma conta
+pula os lançamentos que não a tocam; o pior caso é percorrer os intermediários
+(custo proporcional ao que se pula, nunca ao que ficou para trás). Se não acha
+vizinho na direção pedida, o cursor **não perde a posição** (usa um cursor
+auxiliar copiado por `razao_iter_atribuir`).
+
+**Desfazer/refazer → duas pilhas de comandos.** A ordem pedida ("a última
+operação é a primeira a ser desfeita") é LIFO por definição. Cada operação vira um
+*comando* com o necessário para inverter e repetir (`antes`/`depois`). Desfazer =
+desempilha de `desfazer`, executa o inverso, empilha em `refazer`; qualquer
+operação nova **limpa** `refazer` (senão refazer faria sentido incoerente).
+Pilha em lista encadeada: push/pop O(1) sem realocar nem limite.
+*Decisão:* efetivações de agendamentos **não** entram no histórico — são
+consequência do tempo, não de uma ação do usuário; se quiser reverter uma, basta
+remover o lançamento gerado (e essa remoção é desfazível).
+
+**Agendados → heap (fila de prioridade), e não fila FIFO simples.** "O primeiro a
+vencer é o primeiro a ser efetivado" depende da **data de vencimento**, não da
+ordem em que o usuário agendou (ele pode agendar junho antes de abril). Uma fila
+FIFO comum efetivaria na ordem errada; uma lista ordenada daria pop O(1) mas
+inserção O(n). O heap dá inserção e retirada O(log n) e consulta do próximo O(1).
+Empates de data desempatam por número de sequência (FIFO entre iguais). Para
+*listar* os agendamentos em ordem é preciso ordenar uma cópia de ponteiros
+(O(n log n)), operação rara e que não altera a agenda.
+
+**Hierarquia → árvore com recursão.** O plano de contas *é* uma árvore (pai →
+filhos), e o saldo agregado e o relatório são definidos recursivamente: saldo(nó)
+= saldo próprio + Σ saldo(filhos). Representação filho-primeiro/irmão-seguinte:
+2 ponteiros por nó (qualquer número de filhos), filhos ordenados pelo último
+segmento do código. Busca por código desce pelos segmentos (profundidade ≤ 20).
+O vetor ordenado da Fase 1 funcionava, mas inserir era O(n) (`memmove`) e a
+agregação dependia do truque de "descendentes contíguos"; na árvore a estrutura
+espelha o domínio. A travessia (`saldo_recursivo`, `percorrer_recursivo`,
+`destruir_filhos`) é recursiva, como pede o enunciado.
+
+### (c) Custo das operações
+
+`m` = lançamentos no razão, `k` = lançamentos com data posterior ao inserido,
+`a` = agendamentos, `n` = contas, `d` = profundidade do código (≤ 20),
+`s` = subcontas (descendentes) da conta, `p` = partidas do lançamento.
+
+| Item | Operação | Estrutura | Custo |
+|---|---|---|---|
+| 1 | Inserir lançamento (inclusive retroativo) | lista dupla | O(k) busca da posição + O(1) religação; **0 cópias** de registros existentes. Hoje: O(1); pior caso (data mais antiga): O(m) |
+| 1 | Percorrer em ordem de data | lista dupla | O(m) |
+| 1 | Buscar/remover/editar por id | lista dupla | O(m) (varredura a partir da cauda); religar é O(1) |
+| 2 | Abrir extrato posicionado numa data | cursor | O(m) uma vez |
+| 2 | Avançar / retroceder um lançamento da conta | cursor | O(1) por nó visitado (só percorre os que pula) |
+| 3 | Desfazer / refazer | pilhas | O(1) para empilhar/desempilhar + custo da operação inversa (inserir/remover: ver item 1) |
+| 4 | Agendar | heap | O(log a) |
+| 4 | Consultar o próximo a vencer | heap | O(1) |
+| 4 | Efetivar um vencido | heap + razão | O(log a) para retirar + custo de inserir no razão |
+| 4 | Listar agendados em ordem | heap | O(a log a) |
+| 5 | Buscar conta por código | árvore | O(d · f), f = nº de irmãos por nível |
+| 5 | Saldo agregado de uma conta | árvore (recursivo) | O(d · f + s) |
+| 5 | Relatório de saldos de toda a árvore | árvore (recursivo) | O(n · d) no pior caso (cada nó recalcula seu saldo agregado) |
+| — | Registrar lançamento | validação + razão | O(p · d · f) + inserção do item 1 |
+
+*Limitações conhecidas:* buscar por id é linear. Um índice (tabela hash id → nó)
+tornaria buscar/remover O(1); não foi necessário para os requisitos da fase.
+Uma falta de memória no meio de uma operação é tratada como erro: as operações
+alocam antes de modificar (`razao_substituir`, efetivação de agendamento), então
+o estado não fica corrompido.
+
+### Outras decisões da fase
+- A **data atual** do sistema começa no relógio e só avança. Agendar exige
+  vencimento posterior a ela; lançamentos normais podem ter qualquer data (é o que
+  permite retroativos).
+- Editar um lançamento é "substituir pelo lançamento completo com os novos dados"
+  (mesmo id), reposicionado cronologicamente se a data mudou.
+
 ## Verificação
-`make test` (unitários), `make asan` (AddressSanitizer + UBSan + LeakSanitizer
-sobre uma sessão gravada) e `make valgrind` quando o valgrind estiver instalado.
+`make test` (testes unitários, incluindo estresse com 10.000 inserções retroativas
+e 5.000 agendamentos), `make asan` (AddressSanitizer + UBSan + LeakSanitizer sobre
+as sessões gravadas em `tests/`) e `make valgrind` quando o valgrind estiver
+instalado (neste ambiente de desenvolvimento ele não estava, então usamos ASan;
+**rode `make valgrind` na máquina de vocês antes de entregar**).
