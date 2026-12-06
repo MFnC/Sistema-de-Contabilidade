@@ -1,6 +1,7 @@
 #include "ui.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "entrada.h"
@@ -213,6 +214,73 @@ static void acao_extrato(Sistema *s) {
     extrato_fechar(e);
 }
 
+static bool ler_id(const char *prompt, unsigned long *id) {
+    char linha[LINHA_MAX], *fim;
+    if (!ler_linha(prompt, linha, sizeof linha)) return false;
+    if (linha[0] == '\0' || linha[0] == '-') {
+        puts("Identificador inválido.");
+        return false;
+    }
+    unsigned long v = strtoul(linha, &fim, 10);
+    if (*fim != '\0' || v == 0) {
+        puts("Identificador inválido.");
+        return false;
+    }
+    *id = v;
+    return true;
+}
+
+static void acao_editar(Sistema *s) {
+    unsigned long id;
+    Lancamento novo;
+    char erro[160];
+
+    if (!ler_id("Id do lançamento a editar: ", &id)) return;
+    const Lancamento *atual = razao_buscar(sistema_razao(s), id);
+    if (atual == NULL) {
+        printf("Lançamento #%lu não existe.\n", id);
+        return;
+    }
+    puts("Lançamento atual:");
+    imprime_lancamento(sistema_plano(s), atual);
+    puts("Digite o lançamento COMPLETO com os novos dados:");
+    lancamento_iniciar(&novo);
+    if (ler_lancamento(s, &novo)) {
+        if (sistema_editar(s, id, &novo, erro, sizeof erro)) puts("Lançamento editado.");
+        else printf("Edição rejeitada: %s.\n", erro);
+    } else {
+        puts("Operação cancelada.");
+    }
+    lancamento_liberar(&novo);
+}
+
+static void acao_remover(Sistema *s) {
+    unsigned long id;
+    char erro[160];
+
+    if (!ler_id("Id do lançamento a remover: ", &id)) return;
+    const Lancamento *atual = razao_buscar(sistema_razao(s), id);
+    if (atual == NULL) {
+        printf("Lançamento #%lu não existe.\n", id);
+        return;
+    }
+    imprime_lancamento(sistema_plano(s), atual);
+    if (sistema_remover(s, id, erro, sizeof erro)) puts("Lançamento removido (use Desfazer para recuperar).");
+    else printf("Remoção rejeitada: %s.\n", erro);
+}
+
+static void acao_desfazer(Sistema *s) {
+    char msg[160];
+    sistema_desfazer(s, msg, sizeof msg);
+    puts(msg);
+}
+
+static void acao_refazer(Sistema *s) {
+    char msg[160];
+    sistema_refazer(s, msg, sizeof msg);
+    puts(msg);
+}
+
 /* ---------- menu ---------- */
 
 typedef struct {
@@ -229,6 +297,10 @@ static const ItemMenu MENU[] = {
     {"5", "Saldo de uma conta", acao_saldo},
     {"6", "Relatório de saldos (árvore de contas)", acao_relatorio_saldos},
     {"7", "Extrato navegável de uma conta", acao_extrato},
+    {"8", "Editar lançamento", acao_editar},
+    {"9", "Remover lançamento", acao_remover},
+    {"10", "Desfazer", acao_desfazer},
+    {"11", "Refazer", acao_refazer},
     {"0", "Sair", NULL},
 };
 

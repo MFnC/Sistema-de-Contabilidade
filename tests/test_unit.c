@@ -378,6 +378,76 @@ static void teste_extrato(void) {
     sistema_destruir(s);
 }
 
+static bool registra(Sistema *s, const char *data, const char *conta_d, const char *conta_c, Dinheiro v) {
+    Lancamento l;
+    char erro[128];
+    lancamento_iniciar(&l);
+    data_ler(data, &l.data);
+    strcpy(l.descricao, "t");
+    lancamento_adicionar_partida(&l, conta_d, NATUREZA_DEBITO, v);
+    lancamento_adicionar_partida(&l, conta_c, NATUREZA_CREDITO, v);
+    bool ok = sistema_registrar(s, &l, erro, sizeof erro);
+    lancamento_liberar(&l);
+    return ok;
+}
+
+static Dinheiro saldo(const Sistema *s, const char *c) {
+    Dinheiro v = -1;
+    plano_saldo(sistema_plano(s), c, &v);
+    return v;
+}
+
+static void teste_desfazer_refazer(void) {
+    Sistema *s = sistema_criar();
+    char erro[128], msg[128];
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    CHECK(!sistema_desfazer(s, msg, sizeof msg)); /* histórico vazio */
+    CHECK(!sistema_refazer(s, msg, sizeof msg));
+
+    CHECK(registra(s, "01/03/2026", "1", "3", 1000)); /* #1 */
+    CHECK(registra(s, "02/03/2026", "1", "3", 500));  /* #2 */
+    CHECK(saldo(s, "1") == 1500);
+    CHECK(sistema_remover(s, 1, erro, sizeof erro)); /* remove #1 */
+    CHECK(saldo(s, "1") == 500 && razao_tamanho(sistema_razao(s)) == 1);
+    CHECK(!sistema_remover(s, 1, erro, sizeof erro)); /* já não existe */
+
+    Lancamento novo;
+    lancamento_iniciar(&novo);
+    data_ler("15/01/2026", &novo.data); /* edição também muda a data */
+    strcpy(novo.descricao, "editado");
+    lancamento_adicionar_partida(&novo, "1", NATUREZA_DEBITO, 700);
+    lancamento_adicionar_partida(&novo, "3", NATUREZA_CREDITO, 700);
+    CHECK(sistema_editar(s, 2, &novo, erro, sizeof erro));
+    CHECK(saldo(s, "1") == 700 && saldo(s, "3") == 700);
+    novo.partidas[0].valor = 1; /* edição inválida não muda nada */
+    CHECK(!sistema_editar(s, 2, &novo, erro, sizeof erro) && saldo(s, "1") == 700);
+    CHECK(!sistema_editar(s, 99, &novo, erro, sizeof erro));
+    lancamento_liberar(&novo);
+
+    /* desfaz na ordem inversa: edição, remoção, inclusão #2, inclusão #1 */
+    CHECK(sistema_desfazer(s, msg, sizeof msg) && saldo(s, "1") == 500);
+    CHECK(strstr(msg, "edição") != NULL);
+    CHECK(sistema_desfazer(s, msg, sizeof msg) && saldo(s, "1") == 1500);
+    CHECK(razao_tamanho(sistema_razao(s)) == 2);
+    CHECK(sistema_desfazer(s, msg, sizeof msg) && saldo(s, "1") == 1000);
+    CHECK(sistema_desfazer(s, msg, sizeof msg) && saldo(s, "1") == 0);
+    CHECK(razao_tamanho(sistema_razao(s)) == 0 && !sistema_desfazer(s, msg, sizeof msg));
+
+    /* refaz tudo */
+    CHECK(sistema_refazer(s, msg, sizeof msg) && sistema_refazer(s, msg, sizeof msg));
+    CHECK(saldo(s, "1") == 1500);
+    CHECK(sistema_refazer(s, msg, sizeof msg) && saldo(s, "1") == 500);
+    CHECK(sistema_refazer(s, msg, sizeof msg) && saldo(s, "1") == 700);
+    CHECK(!sistema_refazer(s, msg, sizeof msg));
+
+    /* nova operação descarta o "refazer" */
+    CHECK(sistema_desfazer(s, msg, sizeof msg));
+    CHECK(registra(s, "20/03/2026", "1", "3", 50));
+    CHECK(!sistema_refazer(s, msg, sizeof msg));
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -409,6 +479,7 @@ int main(void) {
     teste_sistema();
     teste_pilha();
     teste_extrato();
+    teste_desfazer_refazer();
     printf("%d verificações, %d falhas\n", total, falhas);
     return falhas ? 1 : 0;
 }
