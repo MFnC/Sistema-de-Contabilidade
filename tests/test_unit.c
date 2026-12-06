@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "agenda.h"
 #include "codigo.h"
 #include "contas.h"
 #include "extrato.h"
@@ -448,6 +449,60 @@ static void teste_desfazer_refazer(void) {
     sistema_destruir(s);
 }
 
+static bool coleta_desc(const Lancamento *l, void *ctx) {
+    strcat((char *)ctx, l->descricao);
+    return true;
+}
+
+static void teste_agenda(void) {
+    Agenda *a = agenda_criar();
+    Lancamento l, saida;
+    char ordem[64] = "";
+    lancamento_iniciar(&l);
+    lancamento_adicionar_partida(&l, "1", NATUREZA_DEBITO, 1);
+    lancamento_adicionar_partida(&l, "2", NATUREZA_CREDITO, 1);
+    CHECK(agenda_vazia(a) && agenda_primeiro(a) == NULL && !agenda_retirar(a, &saida));
+
+    /* vencimentos fora de ordem; B e D empatam (B foi agendado antes) */
+    struct { const char *data, *nome; } itens[] = {{"10/05/2026", "A"}, {"01/04/2026", "B"},
+                                                   {"20/06/2026", "C"}, {"01/04/2026", "D"},
+                                                   {"15/04/2026", "E"}};
+    for (int i = 0; i < 5; i++) {
+        data_ler(itens[i].data, &l.data);
+        strcpy(l.descricao, itens[i].nome);
+        CHECK(agenda_inserir(a, &l));
+    }
+    CHECK(agenda_tamanho(a) == 5 && strcmp(agenda_primeiro(a)->descricao, "B") == 0);
+    agenda_percorrer(a, coleta_desc, ordem);
+    CHECK(strcmp(ordem, "BDEAC") == 0 && agenda_tamanho(a) == 5);
+    ordem[0] = '\0';
+    while (agenda_retirar(a, &saida)) {
+        strcat(ordem, saida.descricao);
+        lancamento_liberar(&saida);
+    }
+    CHECK(strcmp(ordem, "BDEAC") == 0 && agenda_vazia(a));
+
+    /* estresse: 5000 vencimentos pseudo-aleatórios saem em ordem não decrescente */
+    unsigned long x = 99;
+    for (int i = 0; i < 5000; i++) {
+        x = x * 1103515245UL + 12345UL;
+        l.data.ano = 2027 + (int)((x >> 16) % 3);
+        l.data.mes = 1 + (int)((x >> 8) % 12);
+        l.data.dia = 1 + (int)((x >> 4) % 28);
+        agenda_inserir(a, &l);
+    }
+    Data anterior = {0, 0, 0};
+    bool ok = true;
+    while (agenda_retirar(a, &saida)) {
+        if (data_comparar(anterior, saida.data) > 0) ok = false;
+        anterior = saida.data;
+        lancamento_liberar(&saida);
+    }
+    CHECK(ok);
+    lancamento_liberar(&l);
+    agenda_destruir(a);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -480,6 +535,7 @@ int main(void) {
     teste_pilha();
     teste_extrato();
     teste_desfazer_refazer();
+    teste_agenda();
     printf("%d verificações, %d falhas\n", total, falhas);
     return falhas ? 1 : 0;
 }
