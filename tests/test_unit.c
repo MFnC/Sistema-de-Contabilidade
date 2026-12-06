@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "agenda.h"
+#include "atributos.h"
 #include "codigo.h"
 #include "contas.h"
 #include "extrato.h"
@@ -550,6 +551,53 @@ static void teste_agendamentos(void) {
     sistema_destruir(s);
 }
 
+static void teste_atributos(void) {
+    Atributos a = ATR_NENHUM, lig, des, alt;
+    char erro[128], txt[128];
+
+    /* os 5 bits são distintos e independentes */
+    CHECK((ATR_CONCILIADO & ATR_ESTORNADO) == 0 && (ATR_AGENDADO & ATR_IMPORTADO) == 0);
+    CHECK(ATR_TODOS == 31u);
+    a = atr_ligar(a, ATR_IMPORTADO | ATR_REVISAO);
+    CHECK(atr_tem(a, ATR_IMPORTADO) && atr_tem(a, ATR_REVISAO) && !atr_tem(a, ATR_CONCILIADO));
+    CHECK(atr_tem(a, ATR_IMPORTADO | ATR_REVISAO) && !atr_tem(a, ATR_IMPORTADO | ATR_CONCILIADO));
+    a = atr_desligar(a, ATR_REVISAO);
+    CHECK(a == ATR_IMPORTADO);
+    a = atr_alternar(a, ATR_CONCILIADO | ATR_IMPORTADO);
+    CHECK(a == ATR_CONCILIADO);
+    a = atr_alternar(a, ATR_CONCILIADO);
+    CHECK(a == ATR_NENHUM);
+    /* desligar um bit que já está desligado não muda nada; ligar duas vezes idem */
+    CHECK(atr_desligar(ATR_CONCILIADO, ATR_ESTORNADO) == ATR_CONCILIADO);
+    CHECK(atr_ligar(ATR_CONCILIADO, ATR_CONCILIADO) == ATR_CONCILIADO);
+
+    /* filtro "importados e não conciliados" */
+    CHECK(atr_casa(ATR_IMPORTADO, ATR_IMPORTADO, ATR_CONCILIADO));
+    CHECK(atr_casa(ATR_IMPORTADO | ATR_REVISAO, ATR_IMPORTADO, ATR_CONCILIADO));
+    CHECK(!atr_casa(ATR_IMPORTADO | ATR_CONCILIADO, ATR_IMPORTADO, ATR_CONCILIADO));
+    CHECK(!atr_casa(ATR_CONCILIADO, ATR_IMPORTADO, ATR_CONCILIADO));
+    CHECK(atr_casa(ATR_NENHUM, 0, 0) && atr_casa(ATR_TODOS, 0, 0)); /* sem filtro */
+
+    atr_descrever(ATR_CONCILIADO | ATR_IMPORTADO, txt, sizeof txt);
+    CHECK(strcmp(txt, "conciliado, importado") == 0);
+    atr_descrever(ATR_NENHUM, txt, sizeof txt);
+    CHECK(strcmp(txt, "-") == 0);
+    CHECK(strcmp(atr_nome(ATR_REVISAO), "revisao") == 0 && strcmp(atr_nome(3u), "?") == 0);
+
+    /* expressões */
+    CHECK(atr_ler_expressao("+imp -conc", &lig, &des, &alt, erro, sizeof erro));
+    CHECK(lig == ATR_IMPORTADO && des == ATR_CONCILIADO && alt == 0);
+    CHECK(atr_ler_expressao("  +IMPORTADO, ^revisao ", &lig, &des, &alt, erro, sizeof erro));
+    CHECK(lig == ATR_IMPORTADO && des == 0 && alt == ATR_REVISAO);
+    CHECK(atr_ler_expressao("", &lig, &des, &alt, erro, sizeof erro) && lig == 0 && des == 0);
+    CHECK(!atr_ler_expressao("importado", &lig, &des, &alt, erro, sizeof erro)); /* sem sinal */
+    CHECK(!atr_ler_expressao("+xyz", &lig, &des, &alt, erro, sizeof erro));
+    CHECK(!atr_ler_expressao("+co", &lig, &des, &alt, erro, sizeof erro)); /* curto demais */
+    CHECK(!atr_ler_expressao("+e", &lig, &des, &alt, erro, sizeof erro));
+    CHECK(!atr_ler_expressao("+imp -imp", &lig, &des, &alt, erro, sizeof erro)); /* conflito */
+    CHECK(!atr_ler_expressao("+", &lig, &des, &alt, erro, sizeof erro));
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -580,6 +628,7 @@ int main(void) {
     teste_razao_cronologico();
     teste_sistema();
     teste_pilha();
+    teste_atributos();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();
