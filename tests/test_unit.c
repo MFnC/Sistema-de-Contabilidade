@@ -503,6 +503,53 @@ static void teste_agenda(void) {
     agenda_destruir(a);
 }
 
+static bool agenda_lanc(Sistema *s, Data d, const char *desc, Dinheiro v, char *erro, size_t n) {
+    Lancamento l;
+    lancamento_iniciar(&l);
+    l.data = d;
+    strcpy(l.descricao, desc);
+    lancamento_adicionar_partida(&l, "1", NATUREZA_DEBITO, v);
+    lancamento_adicionar_partida(&l, "3", NATUREZA_CREDITO, v);
+    bool ok = sistema_agendar(s, &l, erro, n);
+    lancamento_liberar(&l);
+    return ok;
+}
+
+static void teste_agendamentos(void) {
+    Sistema *s = sistema_criar();
+    char erro[200];
+    size_t feitos;
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    Data hoje = sistema_data_atual(s);
+    int ano = hoje.ano + 1;
+    Data abril = {ano, 4, 10}, maio = {ano, 5, 10}, junho = {ano, 6, 10}, julho = {ano, 7, 10};
+
+    CHECK(!agenda_lanc(s, hoje, "hoje", 1, erro, sizeof erro)); /* tem de ser futura */
+    CHECK(agenda_lanc(s, junho, "junho", 300, erro, sizeof erro));
+    CHECK(agenda_lanc(s, abril, "abril", 100, erro, sizeof erro));
+    CHECK(agenda_lanc(s, maio, "maio", 200, erro, sizeof erro));
+    CHECK(agenda_lanc(s, abril, "abril2", 1000, erro, sizeof erro));
+    CHECK(agenda_tamanho(sistema_agenda(s)) == 4 && saldo(s, "1") == 0);
+
+    CHECK(sistema_avancar_data(s, hoje, &feitos, erro, sizeof erro)); /* mesma data: ok, 0 efetivados */
+    CHECK(feitos == 0);
+    Data antes = {hoje.ano - 1, 1, 1};
+    CHECK(!sistema_avancar_data(s, antes, &feitos, erro, sizeof erro)); /* não retrocede */
+
+    CHECK(sistema_avancar_data(s, maio, &feitos, erro, sizeof erro) && feitos == 3);
+    CHECK(saldo(s, "1") == 1300 && agenda_tamanho(sistema_agenda(s)) == 1);
+    CHECK(razao_tamanho(sistema_razao(s)) == 3);
+    /* efetivados na ordem de vencimento: abril, abril2, maio (ids 1, 2, 3) */
+    CHECK(razao_buscar(sistema_razao(s), 1)->data.mes == 4 && razao_buscar(sistema_razao(s), 1)->partidas[0].valor == 100);
+    CHECK(razao_buscar(sistema_razao(s), 2)->partidas[0].valor == 1000);
+    CHECK(razao_buscar(sistema_razao(s), 3)->data.mes == 5);
+    CHECK(data_comparar(sistema_data_atual(s), maio) == 0);
+    CHECK(sistema_avancar_data(s, julho, &feitos, erro, sizeof erro) && feitos == 1 && saldo(s, "1") == 1600);
+    CHECK(agenda_vazia(sistema_agenda(s)));
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -536,6 +583,7 @@ int main(void) {
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();
+    teste_agendamentos();
     printf("%d verificações, %d falhas\n", total, falhas);
     return falhas ? 1 : 0;
 }

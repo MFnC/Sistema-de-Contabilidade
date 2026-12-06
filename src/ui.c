@@ -80,7 +80,8 @@ static void acao_relatorio_saldos(Sistema *s) {
 static void imprime_lancamento(const PlanoContas *plano, const Lancamento *l) {
     char data[16], valor[32];
     data_formatar(l->data, data, sizeof data);
-    printf("#%lu  %s  %s\n", l->id, data, l->descricao);
+    if (l->id != 0) printf("#%lu  %s  %s\n", l->id, data, l->descricao);
+    else printf("(agendado)  %s  %s\n", data, l->descricao);
     for (size_t i = 0; i < l->n_partidas; i++) {
         const Partida *p = &l->partidas[i];
         InfoConta info;
@@ -281,6 +282,50 @@ static void acao_refazer(Sistema *s) {
     puts(msg);
 }
 
+/* ---------- agendamentos ---------- */
+
+static void acao_agendar(Sistema *s) {
+    Lancamento l;
+    char erro[200], hoje[16];
+    data_formatar(sistema_data_atual(s), hoje, sizeof hoje);
+    printf("Data atual do sistema: %s. O vencimento deve ser posterior.\n", hoje);
+    lancamento_iniciar(&l);
+    if (ler_lancamento(s, &l)) {
+        if (sistema_agendar(s, &l, erro, sizeof erro)) puts("Lançamento agendado.");
+        else printf("Agendamento rejeitado: %s.\n", erro);
+    } else {
+        puts("Operação cancelada.");
+    }
+    lancamento_liberar(&l);
+}
+
+static void acao_listar_agendados(Sistema *s) {
+    if (agenda_vazia(sistema_agenda(s))) {
+        puts("Nenhum lançamento agendado.");
+        return;
+    }
+    printf("--- %zu agendamento(s), por ordem de vencimento ---\n", agenda_tamanho(sistema_agenda(s)));
+    agenda_percorrer(sistema_agenda(s), visita_lancamento, (void *)sistema_plano(s));
+}
+
+static void acao_avancar_data(Sistema *s) {
+    char linha[LINHA_MAX], atual[16], erro[160];
+    Data nova;
+    size_t feitos;
+
+    data_formatar(sistema_data_atual(s), atual, sizeof atual);
+    printf("Data atual do sistema: %s\n", atual);
+    if (!ler_linha("Nova data (dd/mm/aaaa): ", linha, sizeof linha)) return;
+    if (!data_ler(linha, &nova)) {
+        puts("Data inválida.");
+        return;
+    }
+    if (sistema_avancar_data(s, nova, &feitos, erro, sizeof erro))
+        printf("Data atual avançada. %zu agendamento(s) efetivado(s).\n", feitos);
+    else
+        printf("Não foi possível avançar: %s.\n", erro);
+}
+
 /* ---------- menu ---------- */
 
 typedef struct {
@@ -301,6 +346,9 @@ static const ItemMenu MENU[] = {
     {"9", "Remover lançamento", acao_remover},
     {"10", "Desfazer", acao_desfazer},
     {"11", "Refazer", acao_refazer},
+    {"12", "Agendar lançamento futuro", acao_agendar},
+    {"13", "Listar agendamentos", acao_listar_agendados},
+    {"14", "Avançar a data atual (efetiva agendamentos vencidos)", acao_avancar_data},
     {"0", "Sair", NULL},
 };
 
@@ -309,7 +357,10 @@ static const ItemMenu MENU[] = {
 void ui_executar(Sistema *s) {
     char opcao[LINHA_MAX];
     for (;;) {
-        puts("\n=== Contabilidade Pessoal ===");
+        char hoje[16];
+        data_formatar(sistema_data_atual(s), hoje, sizeof hoje);
+        printf("\n=== Contabilidade Pessoal === (data atual: %s | %zu agendado(s))\n", hoje,
+               agenda_tamanho(sistema_agenda(s)));
         for (size_t i = 0; i < N_MENU; i++) printf("%s) %s\n", MENU[i].tecla, MENU[i].rotulo);
         if (!ler_linha("> ", opcao, sizeof opcao)) {
             puts("");

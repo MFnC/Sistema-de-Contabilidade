@@ -23,6 +23,8 @@ struct Sistema {
     Razao *razao;
     Pilha *desfazer; /* última operação no topo */
     Pilha *refazer;
+    Agenda *agenda;
+    Data hoje;
 };
 
 static void liberar_comando(void *p) {
@@ -45,7 +47,10 @@ Sistema *sistema_criar(void) {
     s->razao = razao_criar();
     s->desfazer = pilha_criar(liberar_comando);
     s->refazer = pilha_criar(liberar_comando);
-    if (s->plano == NULL || s->razao == NULL || s->desfazer == NULL || s->refazer == NULL) {
+    s->agenda = agenda_criar();
+    s->hoje = data_hoje();
+    if (s->plano == NULL || s->razao == NULL || s->desfazer == NULL || s->refazer == NULL ||
+        s->agenda == NULL) {
         sistema_destruir(s);
         return NULL;
     }
@@ -58,6 +63,7 @@ void sistema_destruir(Sistema *s) {
     razao_destruir(s->razao);
     pilha_destruir(s->desfazer);
     pilha_destruir(s->refazer);
+    agenda_destruir(s->agenda);
     free(s);
 }
 
@@ -253,4 +259,61 @@ bool sistema_desfazer(Sistema *s, char *descricao, size_t n) {
 
 bool sistema_refazer(Sistema *s, char *descricao, size_t n) {
     return mover_comando(s, s->refazer, s->desfazer, false, descricao, n);
+}
+
+/* ---- data atual e agendamentos ---- */
+
+Data sistema_data_atual(const Sistema *s) {
+    return s->hoje;
+}
+
+const Agenda *sistema_agenda(const Sistema *s) {
+    return s->agenda;
+}
+
+bool sistema_agendar(Sistema *s, const Lancamento *l, char *erro, size_t n) {
+    if (!lancamento_validar(l, s->plano, erro, n)) return false;
+    if (data_comparar(l->data, s->hoje) <= 0) {
+        msg(erro, n, "a data de vencimento deve ser posterior à data atual do sistema "
+                     "(para datas passadas ou de hoje, registre o lançamento normalmente)");
+        return false;
+    }
+    if (!agenda_inserir(s->agenda, l)) {
+        msg(erro, n, "memória insuficiente");
+        return false;
+    }
+    return true;
+}
+
+bool sistema_avancar_data(Sistema *s, Data nova, size_t *efetivados, char *erro, size_t n) {
+    size_t feitos = 0;
+    if (efetivados != NULL) *efetivados = 0;
+    if (!data_valida(nova.ano, nova.mes, nova.dia)) {
+        msg(erro, n, "data inválida");
+        return false;
+    }
+    if (data_comparar(nova, s->hoje) < 0) {
+        msg(erro, n, "a data atual só pode avançar, não retroceder");
+        return false;
+    }
+    for (;;) {
+        const Lancamento *topo = agenda_primeiro(s->agenda);
+        if (topo == NULL || data_comparar(topo->data, nova) > 0) break;
+
+        /* insere ANTES de retirar da agenda: se faltar memória, nada se perde */
+        Lancamento efetivado = *topo; /* cópia rasa; o razão faz a cópia profunda */
+        efetivado.id = razao_gerar_id(s->razao);
+        if (!incluir_efetivo(s, &efetivado)) {
+            msg(erro, n, "memória insuficiente ao efetivar agendamento");
+            if (efetivados != NULL) *efetivados = feitos;
+            return false; /* a data atual não avança; o restante continua agendado */
+        }
+        Lancamento saida;
+        agenda_retirar(s->agenda, &saida);
+        lancamento_liberar(&saida);
+        feitos++;
+    }
+    s->hoje = nova;
+    if (efetivados != NULL) *efetivados = feitos;
+    return true;
 }

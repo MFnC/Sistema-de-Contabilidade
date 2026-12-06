@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "agenda.h"
 #include "contas.h"
 #include "lancamento.h"
 #include "razao.h"
@@ -23,6 +24,23 @@ PlanoStatus sistema_criar_conta(Sistema *s, const char *codigo, const char *nome
 /* Valida e registra uma CÓPIA de `l` (que não precisa ter id). Nada é alterado
  * se a validação falhar. */
 bool sistema_registrar(Sistema *s, const Lancamento *l, char *erro, size_t n);
+
+/* ---- Data atual e lançamentos agendados ---- */
+
+/* "Hoje" do sistema: começa na data do relógio e só avança (por sistema_avancar_data). */
+Data sistema_data_atual(const Sistema *s);
+const Agenda *sistema_agenda(const Sistema *s);
+
+/* Agenda um lançamento futuro (a data do lançamento é o vencimento e precisa ser
+ * posterior à data atual). Validado como qualquer lançamento. */
+bool sistema_agendar(Sistema *s, const Lancamento *l, char *erro, size_t n);
+
+/* Avança a data atual para `nova` (>= data atual) e efetiva, na ordem de
+ * vencimento, todos os agendamentos com vencimento <= `nova`. Cada efetivado vira
+ * um lançamento normal na data de vencimento. `efetivados` recebe a quantidade.
+ * As efetivações NÃO entram no histórico de desfazer (são consequência do tempo);
+ * para reverter uma, remova o lançamento criado (a remoção é desfazível). */
+bool sistema_avancar_data(Sistema *s, Data nova, size_t *efetivados, char *erro, size_t n);
 
 /* Remove o lançamento `id` (desfazível). */
 bool sistema_remover(Sistema *s, unsigned long id, char *erro, size_t n);
