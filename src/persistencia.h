@@ -33,4 +33,11 @@ uint32_t persistencia_crc32(const uint8_t *dados, size_t n);
  * renomeia, então uma falha no meio nunca destrói o arquivo anterior. */
 PersistStatus persistencia_salvar(const Sistema *s, const char *caminho);
 
+/* Lê e VALIDA o arquivo, devolvendo um Sistema novo (o chamador o destrói), ou NULL.
+ * Em caso de falha `*status` diz o motivo e `detalhe` (opcional) recebe uma frase
+ * mais específica. Nada é alterado em lugar nenhum se falhar: arquivo vazio, de
+ * outro programa, de versão futura, truncado, com byte alterado ou com dados
+ * incoerentes (conta duplicada, lançamento que não balanceia, ...) são rejeitados. */
+Sistema *persistencia_carregar(const char *caminho, PersistStatus *status, char *detalhe, size_t n);
+
 #endif

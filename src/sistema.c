@@ -348,3 +348,35 @@ bool sistema_avancar_data(Sistema *s, Data nova, size_t *efetivados, char *erro,
     if (efetivados != NULL) *efetivados = feitos;
     return true;
 }
+
+/* ---- carga a partir de arquivo ---- */
+
+void sistema_restaurar(Sistema *s, Data hoje, unsigned long proximo_id) {
+    s->hoje = hoje;
+    razao_restaurar_proximo_id(s->razao, proximo_id);
+}
+
+bool sistema_carregar_lancamento(Sistema *s, const Lancamento *l, char *erro, size_t n) {
+    if (!lancamento_validar(l, s->plano, erro, n)) return false;
+    if (!incluir_efetivo(s, l)) {
+        msg(erro, n, "memória insuficiente");
+        return false;
+    }
+    return true;
+}
+
+bool sistema_carregar_agendado(Sistema *s, const Lancamento *l, char *erro, size_t n) {
+    if (!lancamento_validar(l, s->plano, erro, n)) return false;
+    if (!agenda_inserir(s->agenda, l)) {
+        msg(erro, n, "memória insuficiente");
+        return false;
+    }
+    return true;
+}
+
+void sistema_substituir(Sistema *destino, Sistema *novo) {
+    Sistema antigo = *destino;
+    *destino = *novo;
+    *novo = antigo;
+    sistema_destruir(novo); /* agora `novo` guarda o estado antigo */
+}

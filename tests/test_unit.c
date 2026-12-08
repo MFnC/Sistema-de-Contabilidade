@@ -1,4 +1,5 @@
 /* Testes unitários simples. Execute com: make test */
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -731,6 +732,240 @@ static void teste_persistencia_gravacao(void) {
     sistema_destruir(s);
 }
 
+/* ---- despejo textual do estado (para comparar antes/depois de salvar e carregar) ---- */
+typedef struct {
+    char buf[65536];
+    size_t len;
+} Dump;
+
+static void dp(Dump *d, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(d->buf + d->len, sizeof d->buf - d->len, fmt, ap);
+    va_end(ap);
+    if (w > 0 && d->len + (size_t)w < sizeof d->buf) d->len += (size_t)w;
+}
+
+static void dump_conta(const InfoConta *c, int nivel, Dinheiro saldo, void *ctx) {
+    dp(ctx, "C %s|%s|%d|n%d|%lld|d%lld|c%lld\n", c->codigo, c->nome, (int)c->tipo, nivel,
+       (long long)saldo, (long long)c->debitos, (long long)c->creditos);
+}
+
+static bool dump_lanc(const Lancamento *l, void *ctx) {
+    dp(ctx, "L #%lu %04d-%02d-%02d attr=%u [%s]", l->id, l->data.ano, l->data.mes, l->data.dia,
+       (unsigned)l->atributos, l->descricao);
+    for (size_t i = 0; i < l->n_partidas; i++)
+        dp(ctx, " (%s,%d,%lld)", l->partidas[i].conta, (int)l->partidas[i].natureza,
+           (long long)l->partidas[i].valor);
+    dp(ctx, "\n");
+    return true;
+}
+
+static void dump_sistema(const Sistema *s, Dump *d) {
+    d->len = 0;
+    d->buf[0] = '\0';
+    dp(d, "hoje %04d-%02d-%02d proximo_id %lu\n", sistema_data_atual(s).ano, sistema_data_atual(s).mes,
+       sistema_data_atual(s).dia, razao_proximo_id(sistema_razao(s)));
+    plano_percorrer(sistema_plano(s), dump_conta, d);
+    razao_percorrer(sistema_razao(s), dump_lanc, d);
+    dp(d, "--agenda--\n");
+    agenda_percorrer(sistema_agenda(s), dump_lanc, d);
+}
+
+static Dump dump_a, dump_b; /* grandes: ficam fora da pilha */
+
+static void gravar_bytes(const char *arq, const uint8_t *d, size_t n) {
+    FILE *f = fopen(arq, "wb");
+    if (f) {
+        fwrite(d, 1, n, f);
+        fclose(f);
+    }
+}
+
+static void refazer_crc(uint8_t *d, size_t n) {
+    uint32_t c = persistencia_crc32(d, n - 4);
+    for (int i = 0; i < 4; i++) d[n - 4 + (size_t)i] = (uint8_t)((c >> (8 * i)) & 0xFFu);
+}
+
+typedef struct {
+    Dinheiro debitos, creditos;
+} SomaDC;
+
+static void soma_dc(const InfoConta *c, int nivel, Dinheiro saldo, void *ctx) {
+    (void)nivel;
+    (void)saldo;
+    SomaDC *t = ctx;
+    t->debitos += c->debitos;
+    t->creditos += c->creditos;
+}
+
+/* Partidas dobradas: o total de débitos de TODAS as contas == total de créditos,
+ * seja qual for o tipo de cada conta. */
+static bool balancete_fecha(const Sistema *s) {
+    SomaDC t = {0, 0};
+    plano_percorrer(sistema_plano(s), soma_dc, &t);
+    return t.debitos == t.creditos;
+}
+
+static void teste_persistencia_carga(void) {
+    const char *arq = "build/teste_carga.dat";
+    PersistStatus st;
+    char det[200];
+    Sistema *s = sistema_completo();
+    Sistema *c;
+
+    /* ida e volta: o estado carregado é idêntico, inclusive ids, atributos e agenda */
+    remove(arq);
+    CHECK(persistencia_salvar(s, arq) == PERSIST_OK);
+    c = persistencia_carregar(arq, &st, det, sizeof det);
+    CHECK(c != NULL && st == PERSIST_OK);
+    if (c) {
+        dump_sistema(s, &dump_a);
+        dump_sistema(c, &dump_b);
+        CHECK(strcmp(dump_a.buf, dump_b.buf) == 0 && dump_a.len > 200);
+        CHECK(razao_buscar(sistema_razao(c), 1)->atributos == (ATR_IMPORTADO | ATR_CONCILIADO));
+        CHECK(razao_buscar(sistema_razao(c), 4) == NULL); /* removido continua removido */
+        /* depois de carregar, o sistema segue funcionando: ids não são reaproveitados */
+        CHECK(registra(c, "01/01/2026", "1.1.1", "3", 1000));
+        CHECK(razao_buscar(sistema_razao(c), 5) != NULL);
+        /* e os agendamentos carregados efetivam na ordem certa */
+        size_t feitos;
+        char erro[160];
+        Data longe = {sistema_data_atual(c).ano + 2, 1, 1};
+        CHECK(sistema_avancar_data(c, longe, &feitos, erro, sizeof erro) && feitos == 3);
+        CHECK(strcmp(razao_buscar(sistema_razao(c), 6)->descricao, "agendado A") == 0);
+        CHECK(strcmp(razao_buscar(sistema_razao(c), 7)->descricao, "agendado A2") == 0);
+        CHECK(strcmp(razao_buscar(sistema_razao(c), 8)->descricao, "agendado B") == 0);
+        sistema_destruir(c);
+    }
+
+    /* sistema vazio também faz a viagem de ida e volta */
+    Sistema *vazio = sistema_criar();
+    CHECK(persistencia_salvar(vazio, arq) == PERSIST_OK);
+    c = persistencia_carregar(arq, &st, det, sizeof det);
+    CHECK(c != NULL && plano_tamanho(sistema_plano(c)) == 0 && razao_tamanho(sistema_razao(c)) == 0);
+    sistema_destruir(c);
+    sistema_destruir(vazio);
+
+    /* arquivo inexistente */
+    remove(arq);
+    CHECK(persistencia_carregar(arq, &st, det, sizeof det) == NULL && st == PERSIST_ARQUIVO_INEXISTENTE);
+
+    /* ---- corrupção ---- */
+    CHECK(persistencia_salvar(s, arq) == PERSIST_OK);
+    size_t n;
+    uint8_t *bom = ler_arquivo(arq, &n);
+    uint8_t *ruim = malloc(n + 16);
+
+    /* 1) arquivo truncado em QUALQUER tamanho é rejeitado, sem travar */
+    bool todos_rejeitados = true;
+    for (size_t len = 0; len < n; len++) {
+        gravar_bytes(arq, bom, len);
+        c = persistencia_carregar(arq, &st, det, sizeof det);
+        if (c != NULL || st == PERSIST_OK) todos_rejeitados = false;
+        sistema_destruir(c);
+    }
+    CHECK(todos_rejeitados);
+
+    /* 2) qualquer byte alterado é detectado (CRC-32 pega toda alteração de 1 byte) */
+    todos_rejeitados = true;
+    for (size_t i = 0; i < n; i++) {
+        memcpy(ruim, bom, n);
+        ruim[i] = (uint8_t)(ruim[i] ^ 0xFFu);
+        gravar_bytes(arq, ruim, n);
+        c = persistencia_carregar(arq, &st, det, sizeof det);
+        if (c != NULL || st == PERSIST_OK) todos_rejeitados = false;
+        sistema_destruir(c);
+    }
+    CHECK(todos_rejeitados);
+
+    /* 3) mensagens específicas */
+    memcpy(ruim, bom, n);
+    memcpy(ruim, "XXXX", 4);
+    gravar_bytes(arq, ruim, n);
+    CHECK(persistencia_carregar(arq, &st, det, sizeof det) == NULL && st == PERSIST_NAO_E_DESTE_PROGRAMA);
+    memcpy(ruim, bom, n);
+    ruim[4] = 2; /* versão futura */
+    gravar_bytes(arq, ruim, n);
+    CHECK(persistencia_carregar(arq, &st, det, sizeof det) == NULL && st == PERSIST_VERSAO_NAO_SUPORTADA);
+    CHECK(strstr(det, "versão 2") != NULL);
+    memcpy(ruim, bom, n);
+    ruim[n / 2] = (uint8_t)(ruim[n / 2] ^ 1u);
+    gravar_bytes(arq, ruim, n);
+    CHECK(persistencia_carregar(arq, &st, det, sizeof det) == NULL && st == PERSIST_CORROMPIDO);
+    CHECK(strstr(det, "CRC") != NULL);
+    gravar_bytes(arq, (const uint8_t *)"", 0);
+    CHECK(persistencia_carregar(arq, &st, det, sizeof det) == NULL && st == PERSIST_NAO_E_DESTE_PROGRAMA);
+
+    /* 4) alterações com CRC REFEITO (arquivo "bem formado" mas incoerente) */
+    memcpy(ruim, bom, n);
+    ruim[7] = 1; /* campo reservado */
+    refazer_crc(ruim, n);
+    gravar_bytes(arq, ruim, n);
+    CHECK(persistencia_carregar(arq, &st, det, sizeof det) == NULL && st == PERSIST_CORROMPIDO);
+
+    memcpy(ruim, bom, n);
+    ruim[27] = 0xFF; /* n_lancamentos gigantesco */
+    refazer_crc(ruim, n);
+    gravar_bytes(arq, ruim, n);
+    CHECK(persistencia_carregar(arq, &st, det, sizeof det) == NULL && st == PERSIST_CORROMPIDO);
+
+    memcpy(ruim, bom, n);
+    memcpy(ruim + n - 4, "\x01\x02\x03\x04\x05", 5); /* dados extras depois do último registro */
+    refazer_crc(ruim, n + 1);
+    gravar_bytes(arq, ruim, n + 1);
+    CHECK(persistencia_carregar(arq, &st, det, sizeof det) == NULL && st == PERSIST_CORROMPIDO);
+
+    /* 5) "fuzz" com CRC refeito: nenhuma alteração pode travar o programa, e todo
+     *    estado aceito continua contabilmente coerente (débitos == créditos) */
+    int aceitos = 0, rejeitados = 0;
+    bool coerente = true;
+    for (size_t i = 8; i + 4 < n; i++) {
+        memcpy(ruim, bom, n);
+        ruim[i] = (uint8_t)(ruim[i] ^ 0x01u);
+        refazer_crc(ruim, n);
+        gravar_bytes(arq, ruim, n);
+        c = persistencia_carregar(arq, &st, det, sizeof det);
+        if (c == NULL) {
+            rejeitados++;
+        } else {
+            aceitos++;
+            if (!balancete_fecha(c)) coerente = false;
+            sistema_destruir(c);
+        }
+    }
+    CHECK(coerente && rejeitados > 0 && aceitos + rejeitados > 100);
+
+    free(bom);
+    free(ruim);
+    remove(arq);
+    sistema_destruir(s);
+}
+
+static void teste_persistencia_volume(void) {
+    const char *arq = "build/teste_volume.dat";
+    PersistStatus st;
+    Sistema *s = sistema_criar();
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    unsigned long x = 7;
+    for (int i = 0; i < 10000; i++) {
+        char data[16];
+        x = x * 1103515245UL + 12345UL;
+        snprintf(data, sizeof data, "%02d/%02d/2026", 1 + (int)((x >> 4) % 28), 1 + (int)((x >> 12) % 12));
+        registra(s, data, "1", "3", 100 + (Dinheiro)(i % 97));
+    }
+    CHECK(persistencia_salvar(s, arq) == PERSIST_OK);
+    Sistema *c = persistencia_carregar(arq, &st, NULL, 0);
+    CHECK(c != NULL && razao_tamanho(sistema_razao(c)) == 10000 && saldo(c, "1") == saldo(s, "1"));
+    if (c) {
+        dump_sistema(s, &dump_a);
+        sistema_destruir(c);
+    }
+    remove(arq);
+    sistema_destruir(s);
+}
+
 /* CRC-32 de referência: "123456789" -> 0xCBF43926 */
 static void teste_crc(void) {
     CHECK(persistencia_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926u);
@@ -771,6 +1006,8 @@ int main(void) {
     teste_atributos_no_sistema();
     teste_crc();
     teste_persistencia_gravacao();
+    teste_persistencia_carga();
+    teste_persistencia_volume();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();

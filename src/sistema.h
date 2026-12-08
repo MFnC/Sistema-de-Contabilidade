@@ -42,6 +42,18 @@ bool sistema_agendar(Sistema *s, const Lancamento *l, char *erro, size_t n);
  * para reverter uma, remova o lançamento criado (a remoção é desfazível). */
 bool sistema_avancar_data(Sistema *s, Data nova, size_t *efetivados, char *erro, size_t n);
 
+/* ---- Uso interno do módulo de persistência (carregar do arquivo) ---- */
+
+/* Restaura a data atual e o próximo id de lançamento. */
+void sistema_restaurar(Sistema *s, Data hoje, unsigned long proximo_id);
+/* Insere um lançamento já com id (validado como qualquer outro), sem passar pelo
+ * histórico de desfazer. O chamador garante que o id é único. */
+bool sistema_carregar_lancamento(Sistema *s, const Lancamento *l, char *erro, size_t n);
+/* Insere um lançamento diretamente na agenda (validado), sem exigir vencimento futuro. */
+bool sistema_carregar_agendado(Sistema *s, const Lancamento *l, char *erro, size_t n);
+/* Troca todo o conteúdo de `destino` pelo de `novo`, que é consumido (destruído). */
+void sistema_substituir(Sistema *destino, Sistema *novo);
+
 /* Remove o lançamento `id` (desfazível). */
 bool sistema_remover(Sistema *s, unsigned long id, char *erro, size_t n);
 
