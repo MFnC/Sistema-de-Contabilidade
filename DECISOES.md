@@ -186,9 +186,167 @@ o estado não fica corrompido.
 - Editar um lançamento é "substituir pelo lançamento completo com os novos dados"
   (mesmo id), reposicionado cronologicamente se a data mudou.
 
+---
+
+## Fase 3 — Dados que sobrevivem: arquivos e flags
+
+### (a) O que foi escolhido
+
+| Necessidade | Solução | Módulo |
+|---|---|---|
+| Atributos combináveis de lançamento | **um único `uint32_t`** (um bit por atributo), só com operadores bit-a-bit | `atributos.h/.c` |
+| Persistência | **arquivo binário** próprio: cabeçalho com número mágico e versão, seções, **CRC-32** no rodapé | `persistencia.c` |
+| Importação de extrato | leitura linha a linha de CSV `data;descricao;valor`, uma passada, sem carregar o arquivo inteiro | `importacao.c` |
+
+Nenhuma estrutura de dados nova foi necessária: a Fase 3 reaproveita as das fases
+anteriores (árvore de contas, lista cronológica, heap de agendamentos), que são
+**percorridas em ordem** para gravar e **reconstruídas** ao carregar. Isso foi
+possível porque os TADs já expõem percursos (`plano_percorrer`, `razao_percorrer`,
+`agenda_percorrer`) sem revelar sua representação.
+
+### (b) Atributos com bits
+
+Atributos (`atributos.h`): `CONCILIADO = 1<<0`, `ESTORNADO = 1<<1`,
+`AGENDADO = 1<<2`, `IMPORTADO = 1<<3`, `REVISAO = 1<<4`. O campo
+`Lancamento.atributos` guarda a máscara inteira.
+
+| Operação | Expressão |
+|---|---|
+| ligar | `a \| m` |
+| desligar | `a & ~m` |
+| alternar | `a ^ m` |
+| testar (todos os bits de `m`) | `(a & m) == m` |
+| filtro "exige X e proíbe Y" | `(a & X) == X && (a & Y) == 0` |
+| aplicar várias de uma vez (menu) | `((a \| ligar) & ~desligar) ^ alternar` |
+
+*Por que um campo único e não 5 `bool`s?* Os atributos são independentes e
+combináveis; com bits, "importados e não conciliados" é **uma** comparação com
+máscaras, o arquivo guarda 4 bytes em vez de 5+ campos, e acrescentar um sexto
+atributo é só definir outra máscara. Ao carregar/validar, qualquer bit fora de
+`ATR_TODOS` é rejeitado como dado inválido.
+
+Semântica adotada:
+- `ESTORNADO` é uma **marcação informativa**: não cria lançamento de estorno nem
+  altera saldos (o enunciado trata os atributos como independentes).
+- `AGENDADO` é ligado quando o lançamento é agendado e **permanece** depois que
+  ele é efetivado (indica a origem). `IMPORTADO` é ligado pela importação de CSV.
+- Alterar atributos é implementado como uma **edição** do lançamento, então é
+  **desfazível** e refazível sem código extra. Editar o conteúdo de um lançamento
+  preserva seus atributos.
+- Na interface: `+nome` liga, `-nome` desliga, `^nome` inverte; em filtros `+`
+  exige e `-` proíbe. Os nomes podem ser abreviados (`imp`, `conc`, `rev`).
+
+### (c) Formato do arquivo binário (versão 1)
+
+Regras gerais: inteiros **sem sinal ou com sinal em complemento de dois,
+little-endian, largura fixa**, gravados **byte a byte** (nunca `fwrite` de uma
+`struct`). Assim o formato não depende de *padding*, de *endianness* da máquina
+nem do compilador. Texto = 1 byte de tamanho + os bytes (UTF-8, sem `\0`).
+
+```
+Offset  Tam  Campo
+0       4    número mágico: "PDCT" (0x50 0x44 0x43 0x54)
+4       2    versão do formato (u16) = 1
+6       2    reservado (u16) = 0
+8       8    próximo id de lançamento (u64)
+16      2    data atual: ano (u16)
+18      1    data atual: mês (u8)
+19      1    data atual: dia (u8)
+20      4    N_contas (u32)
+24      4    N_lançamentos (u32)
+28      4    N_agendados (u32)
+32      ...  seção de contas      (N_contas registros)
+...     ...  seção de lançamentos (N_lançamentos registros, em ordem cronológica)
+...     ...  seção de agendados   (N_agendados registros, em ordem de vencimento)
+fim-4   4    CRC-32 (u32) de TODOS os bytes anteriores
+
+Registro de conta:        texto código | texto nome | u8 tipo (0..4)
+Registro de lançamento:   u64 id | u16 ano | u8 mês | u8 dia | u32 atributos |
+                          texto descrição | u32 N_partidas | partidas...
+  (agendado = mesmo formato, com id = 0)
+Partida:                  texto conta | u8 natureza (0=débito, 1=crédito) | i64 valor (centavos)
+```
+
+Decisões do formato:
+- **Número mágico + versão** permitem reconhecer "isto não é um arquivo meu" e
+  recusar versões futuras com mensagem específica, em vez de interpretar lixo.
+- **Contas na ordem do percurso em pré-ordem** (pai antes dos filhos): ao carregar,
+  basta chamar `criar_conta` na ordem do arquivo; a validação "o pai deve existir"
+  já garante a consistência.
+- **Não gravamos débitos/créditos das contas.** Eles são **recalculados** ao
+  reaplicar os lançamentos. Assim é impossível o arquivo trazer um saldo que
+  contradiga os lançamentos (uma fonte única de verdade).
+- **O próximo id é gravado** para que ids de lançamentos removidos nunca sejam
+  reaproveitados depois de recarregar.
+- O **histórico de desfazer/refazer não é gravado**: é da sessão (pilhas de
+  comandos que referenciam o estado em memória).
+- **Gravação atômica:** escrevemos em `arquivo.tmp` e só então `rename`. Se o
+  programa ou a máquina falhar no meio, o arquivo antigo continua intacto.
+
+### (d) Detecção de arquivo truncado ou corrompido
+
+O carregamento lê o arquivo para a memória e valida **em camadas**, parando na
+primeira falha com uma mensagem específica, sem alterar nada e sem travar:
+
+1. **Número mágico** diferente → "não é um arquivo de dados deste programa".
+2. **Versão** diferente de 1 → "versão não suportada" (diz qual versão veio).
+3. Tamanho menor que cabeçalho + rodapé → truncado.
+4. **CRC-32** não confere → "alterado ou truncado". O CRC-32 detecta toda
+   alteração de 1 byte e qualquer truncamento (confirmado nos testes, que truncam
+   o arquivo em **todos** os tamanhos e alteram **cada** byte, um por vez).
+5. **Leitura com limites:** todo campo é lido por funções que verificam o fim dos
+   dados; contagens do cabeçalho são conferidas contra o tamanho do arquivo antes
+   de alocar; tamanhos de texto são limitados aos tamanhos dos buffers.
+6. **Coerência contábil:** cada conta passa por `criar_conta` (código válido, pai
+   existente, tipo igual ao do pai, sem duplicata) e cada lançamento por
+   `lancamento_validar` (contas existentes, valores positivos, débitos = créditos,
+   atributos válidos). Ids duplicados ou ≥ ao próximo id são rejeitados.
+7. **Sem dados sobrando** depois do último registro.
+
+Como a decodificação só entrega um `Sistema` se **tudo** passar, o programa nunca
+fica com um estado parcial. Ao iniciar com um arquivo ilegível, o programa
+**começa vazio, avisa e NÃO sobrescreve o arquivo** (a opção "Salvar agora" pede
+confirmação explícita); assim um arquivo danificado não é destruído por engano.
+O teste "fuzz" também altera bytes **refazendo o CRC** (simulando um arquivo bem
+formado mas incoerente): nenhum caso trava, e todo estado aceito continua com
+total de débitos = total de créditos.
+
+### (e) Importação de CSV
+
+- Formato `data;descricao;valor`; data `dd/mm/aaaa` (aceita também `aaaa-mm-dd`),
+  valor com vírgula ou ponto; cabeçalho opcional; linhas em branco e CRLF toleradas.
+- **Convenção de sinal:** valor positivo = **débito** na conta do extrato e
+  crédito na contrapartida; negativo = o inverso. Para um banco (ativo) é
+  entrada/saída de dinheiro. (Para um cartão — passivo — o significado se
+  inverte; o usuário escolhe a conta do extrato e o sinal do arquivo.)
+- **Contrapartida:** o usuário escolhe, antes de começar, usar **uma conta para
+  todas as linhas** ou ser **perguntado a cada linha** (pode pular uma linha ou
+  cancelar tudo). A pergunta é feita por *callback*, então o módulo de importação
+  não conhece o terminal e é testável sem ele.
+- **Linhas ruins** (número de campos ≠ 3, data inexistente, valor inválido ou zero,
+  descrição vazia/longa, linha gigante) são **relatadas com o número da linha e o
+  motivo** e puladas; o resto segue. Linhas aceitas viram lançamentos com
+  `IMPORTADO` ligado e passam pela mesma validação de qualquer lançamento.
+- Cada linha importada é um lançamento **desfazível individualmente**.
+- Custo: O(L) para L linhas (uma passada, memória constante por linha) + o custo de
+  inserir cada lançamento no razão (ver Fase 2).
+
+### (f) Custo das operações
+
+`m` = lançamentos, `a` = agendados, `n` = contas, `p` = partidas por lançamento,
+`B` = tamanho do arquivo em bytes (B = O(n + m·p + a·p)).
+
+| Operação | Custo |
+|---|---|
+| Salvar | O(B) (+ O(n·d) pelo cálculo de saldos agregados feito pelo percurso do plano) |
+| Carregar | O(B) para ler e calcular o CRC; contas O(n·d·f); lançamentos em ordem cronológica entram em O(1) cada (inserção pela cauda); verificação de ids únicos O(m log m); total ≈ O(B + m log m) |
+| Marcar/desmarcar atributos de um lançamento | O(m) para achar o id + O(p) para a edição |
+| Filtrar listagem por atributos | O(m) (uma comparação de máscara por lançamento) |
+| Importar CSV de L linhas | O(L) + L inserções no razão |
+
 ## Verificação
-`make test` (testes unitários, incluindo estresse com 10.000 inserções retroativas
-e 5.000 agendamentos), `make asan` (AddressSanitizer + UBSan + LeakSanitizer sobre
-as sessões gravadas em `tests/`) e `make valgrind` quando o valgrind estiver
-instalado (neste ambiente de desenvolvimento ele não estava, então usamos ASan;
-**rode `make valgrind` na máquina de vocês antes de entregar**).
+`make test` (testes unitários, incluindo volume de 10.000 lançamentos, truncamento
+em todos os tamanhos e alteração de cada byte do arquivo), `make e2e` (testa o
+executável de verdade: salvar ao sair, recarregar, arquivo truncado/alterado/alheio,
+confirmação para sobrescrever, `-n`), `make asan` e `make valgrind`. As sessões
+gravadas rodam com `-n` para não criar arquivos de dados.
