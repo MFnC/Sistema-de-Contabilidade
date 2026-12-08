@@ -6,6 +6,7 @@
 
 #include "entrada.h"
 #include "extrato.h"
+#include "importacao.h"
 #include "persistencia.h"
 
 /* Estado da persistência, definido por ui_executar. */
@@ -415,6 +416,93 @@ static void acao_listar_filtrado(Sistema *s) {
     printf("--- %zu de %zu lançamento(s) ---\n", f.encontrados, razao_tamanho(sistema_razao(s)));
 }
 
+/* ---------- importação de extrato CSV ---------- */
+
+typedef struct {
+    const Sistema *s;
+    const char *conta_extrato;
+} CtxPergunta;
+
+static RespostaContrapartida perguntar_contrapartida(void *ctx, size_t linha, Data data, const char *desc,
+                                                     Dinheiro valor, char *conta, size_t n) {
+    CtxPergunta *c = ctx;
+    char sdata[16], svalor[32], entrada[LINHA_MAX];
+    InfoConta info;
+    data_formatar(data, sdata, sizeof sdata);
+    dinheiro_formatar(valor, svalor, sizeof svalor);
+    printf("Linha %zu: %s  %s  %s\n", linha, sdata, desc, svalor);
+    for (;;) {
+        if (!ler_linha("  Contrapartida (código; vazio = pular; q = cancelar): ", entrada, sizeof entrada))
+            return CONTRAP_CANCELAR;
+        if (entrada[0] == '\0') return CONTRAP_PULAR;
+        if (strcmp(entrada, "q") == 0 || strcmp(entrada, "Q") == 0) return CONTRAP_CANCELAR;
+        if (!plano_obter(sistema_plano(c->s), entrada, &info)) {
+            puts("  Conta inexistente.");
+            continue;
+        }
+        if (strcmp(info.codigo, c->conta_extrato) == 0) {
+            puts("  A contrapartida não pode ser a própria conta do extrato.");
+            continue;
+        }
+        printf("  -> %s\n", info.nome);
+        snprintf(conta, n, "%s", info.codigo);
+        return CONTRAP_OK;
+    }
+}
+
+static void acao_importar(Sistema *s) {
+    char caminho[LINHA_MAX], extrato[LINHA_MAX], fixa[LINHA_MAX], erro[200];
+    InfoConta info;
+    ResumoImportacao r;
+
+    puts("Formato do CSV: data;descricao;valor  (valor positivo = débito na conta do extrato, negativo = crédito)");
+    if (!ler_linha("Arquivo CSV: ", caminho, sizeof caminho) || caminho[0] == '\0') {
+        puts("Cancelado.");
+        return;
+    }
+    FILE *f = fopen(caminho, "r");
+    if (f == NULL) {
+        printf("Não foi possível abrir '%s'.\n", caminho);
+        return;
+    }
+    if (!ler_linha("Conta a que o extrato se refere (ex.: o banco): ", extrato, sizeof extrato) ||
+        !plano_obter(sistema_plano(s), extrato, &info)) {
+        puts("Conta inexistente. Importação cancelada.");
+        fclose(f);
+        return;
+    }
+    snprintf(extrato, sizeof extrato, "%s", info.codigo);
+    printf("-> %s\n", info.nome);
+
+    CtxPergunta ctx = {s, extrato};
+    OpcoesImportacao op = {extrato, NULL, perguntar_contrapartida, &ctx, stdout};
+    if (confirmar("Usar a MESMA conta de contrapartida para todas as linhas?")) {
+        if (!ler_linha("Conta de contrapartida: ", fixa, sizeof fixa) ||
+            !plano_obter(sistema_plano(s), fixa, &info)) {
+            puts("Conta inexistente. Importação cancelada.");
+            fclose(f);
+            return;
+        }
+        snprintf(fixa, sizeof fixa, "%s", info.codigo);
+        op.contrapartida_fixa = fixa;
+        printf("-> %s\n", info.nome);
+    }
+
+    puts("Linhas ignoradas:");
+    if (!importar_csv(s, f, &op, &r, erro, sizeof erro)) {
+        printf("Importação não realizada: %s.\n", erro);
+        fclose(f);
+        return;
+    }
+    fclose(f);
+    if (r.malformadas + r.rejeitadas == 0) puts("  (nenhuma)");
+    printf("Importação %s: %zu lançamento(s) importado(s) de %zu linha(s) | %zu malformada(s), %zu recusada(s), "
+           "%zu pulada(s).\n",
+           r.cancelada ? "CANCELADA" : "concluída", r.importadas, r.linhas, r.malformadas, r.rejeitadas,
+           r.puladas);
+    if (r.importadas > 0) puts("Dica: opção 16 com o filtro \"+imp -conc\" lista os importados ainda não conciliados.");
+}
+
 /* ---------- persistência ---------- */
 
 static void resumo_dados(const Sistema *s) {
@@ -509,6 +597,7 @@ static const ItemMenu MENU[] = {
     {"16", "Listar lançamentos filtrando por atributos", acao_listar_filtrado},
     {"17", "Salvar dados agora", acao_salvar},
     {"18", "Recarregar dados do arquivo", acao_carregar},
+    {"19", "Importar extrato bancário (CSV)", acao_importar},
     {"0", "Sair", NULL},
 };
 

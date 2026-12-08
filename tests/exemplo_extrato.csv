@@ -1,0 +1,13 @@
+data;descricao;valor
+02/03/2026;Salario empresa;4200,00
+03/03/2026;Supermercado Bom Preco;-187,45
+05/03/2026;Aluguel marco;-1200,00
+2026-03-07;Farmacia;-64,90
+08/03/2026;Transferencia recebida;350,00
+31/02/2026;Linha com data impossivel;-10,00
+10/03/2026;Valor invalido;doze reais
+11/03/2026;Faltou o valor
+12/03/2026;Posto de gasolina;-210,00
+13/03/2026;Descricao;com;ponto e virgula a mais;-5,00
+
+15/03/2026;Padaria;-23,80
