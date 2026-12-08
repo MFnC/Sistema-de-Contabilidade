@@ -15,6 +15,10 @@ void razao_destruir(Razao *r);
 /* Gera um identificador único e crescente para um novo lançamento. */
 unsigned long razao_gerar_id(Razao *r);
 
+/* Próximo id que será gerado (para gravar em arquivo) e sua restauração ao carregar. */
+unsigned long razao_proximo_id(const Razao *r);
+void razao_restaurar_proximo_id(Razao *r, unsigned long proximo);
+
 /* Guarda uma CÓPIA profunda de `l` (o chamador continua dono de `l`).
  * O razão se mantém SEMPRE em ordem cronológica; datas iguais ficam na ordem
  * em que foram inseridas. */

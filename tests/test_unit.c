@@ -1,4 +1,5 @@
 /* Testes unitários simples. Execute com: make test */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include "extrato.h"
 #include "data.h"
 #include "lancamento.h"
+#include "persistencia.h"
 #include "pilha.h"
 #include "razao.h"
 #include "sistema.h"
@@ -655,6 +657,86 @@ static void teste_atributos_no_sistema(void) {
     sistema_destruir(s);
 }
 
+/* ---- persistência ---- */
+
+static uint8_t *ler_arquivo(const char *caminho, size_t *tamanho) {
+    FILE *f = fopen(caminho, "rb");
+    if (f == NULL) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *buf = malloc((size_t)n + 1);
+    size_t lidos = fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    *tamanho = lidos;
+    return buf;
+}
+
+static uint32_t u32le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* sistema de exemplo com tudo: retroativos, atributos, agendados, edição/remoção */
+static Sistema *sistema_completo(void) {
+    Sistema *s = sistema_criar();
+    char erro[160];
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "1.1", "Bancos", CONTA_ATIVO);
+    sistema_criar_conta(s, "1.1.1", "Banco do Brasil", CONTA_ATIVO);
+    sistema_criar_conta(s, "2", "Passivo", CONTA_PASSIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    sistema_criar_conta(s, "4", "Despesa", CONTA_DESPESA);
+    sistema_criar_conta(s, "4.1", "Mercado ç ã", CONTA_DESPESA); /* acentos (UTF-8) */
+    registra(s, "10/03/2026", "1.1.1", "3", 300000);
+    registra(s, "05/01/2026", "4.1", "1.1.1", 12345); /* retroativo */
+    registra(s, "20/02/2026", "4.1", "2", 99);
+    registra(s, "21/02/2026", "4.1", "2", 1);
+    sistema_alterar_atributos(s, 1, ATR_IMPORTADO | ATR_CONCILIADO, 0, 0, erro, sizeof erro);
+    sistema_alterar_atributos(s, 3, ATR_REVISAO, 0, 0, erro, sizeof erro);
+    sistema_remover(s, 4, erro, sizeof erro); /* id 4 some; o próximo id continua 5 */
+    Data hoje = sistema_data_atual(s);
+    Data venc1 = {hoje.ano + 1, 3, 1}, venc2 = {hoje.ano + 1, 2, 1};
+    agenda_lanc(s, venc1, "agendado B", 700, erro, sizeof erro);
+    agenda_lanc(s, venc2, "agendado A", 500, erro, sizeof erro);
+    agenda_lanc(s, venc2, "agendado A2", 600, erro, sizeof erro);
+    return s;
+}
+
+static void teste_persistencia_gravacao(void) {
+    Sistema *s = sistema_completo();
+    const char *arq = "build/teste_gravacao.dat";
+    size_t n;
+    remove(arq);
+    CHECK(persistencia_salvar(s, arq) == PERSIST_OK);
+    uint8_t *d = ler_arquivo(arq, &n);
+    CHECK(d != NULL && n > 36);
+    CHECK(memcmp(d, "PDCT", 4) == 0);          /* número mágico */
+    CHECK(d[4] == 1 && d[5] == 0);              /* versão 1, little-endian */
+    CHECK(u32le(d + n - 4) == persistencia_crc32(d, n - 4)); /* rodapé confere */
+    free(d);
+    FILE *tmp = fopen("build/teste_gravacao.dat.tmp", "rb"); /* o temporário não sobra */
+    CHECK(tmp == NULL);
+    if (tmp) fclose(tmp);
+    /* gravar de novo gera exatamente os mesmos bytes (formato determinístico) */
+    size_t n2;
+    uint8_t *d1 = ler_arquivo(arq, &n);
+    CHECK(persistencia_salvar(s, arq) == PERSIST_OK);
+    uint8_t *d2 = ler_arquivo(arq, &n2);
+    CHECK(n == n2 && memcmp(d1, d2, n) == 0);
+    free(d1);
+    free(d2);
+    /* caminho impossível: erro de E/S, sem travar */
+    CHECK(persistencia_salvar(s, "/nao/existe/dir/x.dat") == PERSIST_ERRO_IO);
+    remove(arq);
+    sistema_destruir(s);
+}
+
+/* CRC-32 de referência: "123456789" -> 0xCBF43926 */
+static void teste_crc(void) {
+    CHECK(persistencia_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926u);
+    CHECK(persistencia_crc32((const uint8_t *)"", 0) == 0u);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -687,6 +769,8 @@ int main(void) {
     teste_pilha();
     teste_atributos();
     teste_atributos_no_sistema();
+    teste_crc();
+    teste_persistencia_gravacao();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();

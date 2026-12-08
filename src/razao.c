@@ -42,6 +42,14 @@ unsigned long razao_gerar_id(Razao *r) {
     return r->prox_id++;
 }
 
+unsigned long razao_proximo_id(const Razao *r) {
+    return r->prox_id;
+}
+
+void razao_restaurar_proximo_id(Razao *r, unsigned long proximo) {
+    r->prox_id = proximo;
+}
+
 size_t razao_tamanho(const Razao *r) {
     return r->n;
 }
