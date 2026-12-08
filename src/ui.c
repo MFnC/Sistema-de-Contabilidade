@@ -80,8 +80,14 @@ static void acao_relatorio_saldos(Sistema *s) {
 static void imprime_lancamento(const PlanoContas *plano, const Lancamento *l) {
     char data[16], valor[32];
     data_formatar(l->data, data, sizeof data);
-    if (l->id != 0) printf("#%lu  %s  %s\n", l->id, data, l->descricao);
-    else printf("(agendado)  %s  %s\n", data, l->descricao);
+    char atr[96] = "";
+    if (l->atributos != ATR_NENHUM) {
+        char lista[80];
+        atr_descrever(l->atributos, lista, sizeof lista);
+        snprintf(atr, sizeof atr, "  [%s]", lista);
+    }
+    if (l->id != 0) printf("#%lu  %s  %s%s\n", l->id, data, l->descricao, atr);
+    else printf("(agendado)  %s  %s%s\n", data, l->descricao, atr);
     for (size_t i = 0; i < l->n_partidas; i++) {
         const Partida *p = &l->partidas[i];
         InfoConta info;
@@ -326,6 +332,77 @@ static void acao_avancar_data(Sistema *s) {
         printf("Não foi possível avançar: %s.\n", erro);
 }
 
+/* ---------- atributos (bits) ---------- */
+
+#define AJUDA_ATRIBUTOS "atributos: conciliado, estornado, agendado, importado, revisao"
+
+static void acao_atributos(Sistema *s) {
+    unsigned long id;
+    char linha[LINHA_MAX], erro[160];
+    Atributos ligar, desligar, alternar;
+
+    if (!ler_id("Id do lançamento: ", &id)) return;
+    const Lancamento *atual = razao_buscar(sistema_razao(s), id);
+    if (atual == NULL) {
+        printf("Lançamento #%lu não existe.\n", id);
+        return;
+    }
+    imprime_lancamento(sistema_plano(s), atual);
+    puts("Use +nome para marcar, -nome para desmarcar, ^nome para inverter (pode abreviar: imp, conc, rev).");
+    puts("Ex.: +conc -rev   |   " AJUDA_ATRIBUTOS);
+    if (!ler_linha("Alterações: ", linha, sizeof linha)) return;
+    if (!atr_ler_expressao(linha, &ligar, &desligar, &alternar, erro, sizeof erro)) {
+        printf("Expressão inválida: %s.\n", erro);
+        return;
+    }
+    if ((ligar | desligar | alternar) == 0) {
+        puts("Nada informado.");
+        return;
+    }
+    if (sistema_alterar_atributos(s, id, ligar, desligar, alternar, erro, sizeof erro)) {
+        puts("Atributos atualizados (use Desfazer para reverter):");
+        imprime_lancamento(sistema_plano(s), razao_buscar(sistema_razao(s), id));
+    } else {
+        printf("Não foi possível alterar: %s.\n", erro);
+    }
+}
+
+typedef struct {
+    const PlanoContas *plano;
+    Atributos exigidos;
+    Atributos proibidos;
+    size_t encontrados;
+} CtxFiltro;
+
+static bool visita_filtrado(const Lancamento *l, void *ctx) {
+    CtxFiltro *f = ctx;
+    if (atr_casa(l->atributos, f->exigidos, f->proibidos)) {
+        imprime_lancamento(f->plano, l);
+        f->encontrados++;
+    }
+    return true;
+}
+
+static void acao_listar_filtrado(Sistema *s) {
+    char linha[LINHA_MAX], erro[160];
+    Atributos alternar;
+    CtxFiltro f = {sistema_plano(s), 0, 0, 0};
+
+    puts("Filtro: +nome exige o atributo, -nome exige que NÃO tenha. Ex.: +imp -conc (importados e não conciliados)");
+    puts(AJUDA_ATRIBUTOS);
+    if (!ler_linha("Filtro (vazio = todos): ", linha, sizeof linha)) return;
+    if (!atr_ler_expressao(linha, &f.exigidos, &f.proibidos, &alternar, erro, sizeof erro)) {
+        printf("Filtro inválido: %s.\n", erro);
+        return;
+    }
+    if (alternar != 0) {
+        puts("Filtro inválido: ^ não se aplica a filtros.");
+        return;
+    }
+    razao_percorrer(sistema_razao(s), visita_filtrado, &f);
+    printf("--- %zu de %zu lançamento(s) ---\n", f.encontrados, razao_tamanho(sistema_razao(s)));
+}
+
 /* ---------- menu ---------- */
 
 typedef struct {
@@ -349,6 +426,8 @@ static const ItemMenu MENU[] = {
     {"12", "Agendar lançamento futuro", acao_agendar},
     {"13", "Listar agendamentos", acao_listar_agendados},
     {"14", "Avançar a data atual (efetiva agendamentos vencidos)", acao_avancar_data},
+    {"15", "Marcar/desmarcar atributos de um lançamento", acao_atributos},
+    {"16", "Listar lançamentos filtrando por atributos", acao_listar_filtrado},
     {"0", "Sair", NULL},
 };
 
