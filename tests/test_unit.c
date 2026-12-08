@@ -10,6 +10,7 @@
 #include "codigo.h"
 #include "contas.h"
 #include "extrato.h"
+#include "importacao.h"
 #include "data.h"
 #include "lancamento.h"
 #include "persistencia.h"
@@ -972,6 +973,135 @@ static void teste_crc(void) {
     CHECK(persistencia_crc32((const uint8_t *)"", 0) == 0u);
 }
 
+/* ---- importação de CSV ---- */
+
+static RespostaContrapartida contrap_por_sinal(void *ctx, size_t linha, Data d, const char *desc,
+                                               Dinheiro valor, char *conta, size_t n) {
+    (void)d;
+    (void)desc;
+    int *chamadas = ctx;
+    (*chamadas)++;
+    if (linha == 12) return CONTRAP_PULAR; /* a linha "Pular" */
+    snprintf(conta, n, "%s", valor > 0 ? "3" : "4");
+    return CONTRAP_OK;
+}
+
+static RespostaContrapartida contrap_cancela_na_3a(void *ctx, size_t linha, Data d, const char *desc,
+                                                   Dinheiro valor, char *conta, size_t n) {
+    (void)linha; (void)d; (void)desc; (void)valor;
+    int *chamadas = ctx;
+    if (++(*chamadas) == 3) return CONTRAP_CANCELAR;
+    snprintf(conta, n, "4");
+    return CONTRAP_OK;
+}
+
+static Sistema *sistema_para_import(void) {
+    Sistema *s = sistema_criar();
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "1.1", "Banco", CONTA_ATIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    sistema_criar_conta(s, "4", "Despesa", CONTA_DESPESA);
+    return s;
+}
+
+static FILE *csv_de_texto(const char *texto) {
+    FILE *f = tmpfile();
+    fputs(texto, f);
+    rewind(f);
+    return f;
+}
+
+static void teste_importacao(void) {
+    char erro[200];
+    ResumoImportacao r;
+    int chamadas = 0;
+    FILE *rel = tmpfile();
+    const char *csv =
+        "data;descricao;valor\n"
+        "05/03/2026;Salario;3000,00\n"        /* 2 ok */
+        "2026-03-06;Mercado;-120,50\n"        /* 3 ok (data ISO) */
+        "31/02/2026;Data invalida;10,00\n"    /* 4 data */
+        "07/03/2026;Valor ruim;abc\n"         /* 5 valor */
+        "08/03/2026;So dois campos\n"         /* 6 nº de campos */
+        "09/03/2026;Campo;extra;1,00\n"       /* 7 nº de campos */
+        "10/03/2026;;5,00\n"                  /* 8 descrição vazia */
+        "11/03/2026;Zero;0,00\n"              /* 9 valor zero */
+        "\n"                                  /* 10 em branco */
+        "12/03/2026;Padaria;-8.00\r\n"        /* 11 ok (CRLF e ponto decimal) */
+        "13/03/2026;Pular;1,00\n";            /* 12 pulada pelo usuário */
+    Sistema *s = sistema_para_import();
+    FILE *in = csv_de_texto(csv);
+    OpcoesImportacao op = {"1.1", NULL, contrap_por_sinal, &chamadas, rel};
+    CHECK(importar_csv(s, in, &op, &r, erro, sizeof erro));
+    fclose(in);
+    CHECK(r.linhas == 10 && r.importadas == 3 && r.malformadas == 6 && r.rejeitadas == 0 && r.puladas == 1);
+    CHECK(!r.cancelada && chamadas == 4); /* só linhas válidas chegam a perguntar */
+    CHECK(saldo(s, "1.1") == 287150 && saldo(s, "3") == 300000 && saldo(s, "4") == 12850);
+    CHECK(razao_tamanho(sistema_razao(s)) == 3);
+    CHECK(razao_buscar(sistema_razao(s), 1)->atributos == ATR_IMPORTADO);
+    CHECK(razao_buscar(sistema_razao(s), 3)->atributos == ATR_IMPORTADO);
+    /* o relatório cita as linhas físicas problemáticas */
+    char texto[2048] = "";
+    rewind(rel);
+    size_t lido = fread(texto, 1, sizeof texto - 1, rel);
+    texto[lido] = '\0';
+    CHECK(strstr(texto, "linha 4 ignorada") && strstr(texto, "linha 5 ignorada") &&
+          strstr(texto, "linha 6 ignorada") && strstr(texto, "linha 7 ignorada") &&
+          strstr(texto, "linha 8 ignorada") && strstr(texto, "linha 9 ignorada"));
+    CHECK(strstr(texto, "linha 2 ignorada") == NULL && strstr(texto, "linha 10") == NULL);
+    fclose(rel);
+    sistema_destruir(s);
+
+    /* contrapartida fixa; sem cabeçalho; linha gigante é malformada e a leitura continua */
+    s = sistema_para_import();
+    char gigante[3000];
+    memset(gigante, 'x', sizeof gigante - 1);
+    gigante[sizeof gigante - 1] = '\0';
+    char buf[4000];
+    snprintf(buf, sizeof buf, "01/01/2026;Um;100,00\n%s\n02/01/2026;Dois;-30,00", gigante); /* sem \n final */
+    in = csv_de_texto(buf);
+    OpcoesImportacao fixa = {"1.1", "3", NULL, NULL, NULL};
+    CHECK(importar_csv(s, in, &fixa, &r, erro, sizeof erro));
+    fclose(in);
+    CHECK(r.linhas == 3 && r.importadas == 2 && r.malformadas == 1);
+    CHECK(saldo(s, "1.1") == 7000);
+    sistema_destruir(s);
+
+    /* usuário cancela no meio: o que já entrou continua */
+    s = sistema_para_import();
+    chamadas = 0;
+    in = csv_de_texto("01/01/2026;A;-1,00\n02/01/2026;B;-2,00\n03/01/2026;C;-3,00\n04/01/2026;D;-4,00\n");
+    OpcoesImportacao canc = {"1.1", NULL, contrap_cancela_na_3a, &chamadas, NULL};
+    CHECK(importar_csv(s, in, &canc, &r, erro, sizeof erro));
+    fclose(in);
+    CHECK(r.cancelada && r.importadas == 2 && razao_tamanho(sistema_razao(s)) == 2);
+    sistema_destruir(s);
+
+    /* contrapartida igual à conta do extrato: a linha é rejeitada (não derruba nada) */
+    s = sistema_para_import();
+    in = csv_de_texto("01/01/2026;A;5,00\n");
+    OpcoesImportacao igual = {"1.1", "3", NULL, NULL, NULL};
+    CHECK(importar_csv(s, in, &igual, &r, erro, sizeof erro) && r.importadas == 1);
+    rewind(in);
+    OpcoesImportacao mesma = {"1.1", "1.1", NULL, NULL, NULL};
+    CHECK(!importar_csv(s, in, &mesma, &r, erro, sizeof erro)); /* erro de configuração */
+
+    /* contas inexistentes: erro de configuração, nada importado */
+    rewind(in);
+    OpcoesImportacao sem_extrato = {"9", "3", NULL, NULL, NULL};
+    CHECK(!importar_csv(s, in, &sem_extrato, &r, erro, sizeof erro) && strstr(erro, "extrato") != NULL);
+    rewind(in);
+    OpcoesImportacao sem_contra = {"1.1", "9", NULL, NULL, NULL};
+    CHECK(!importar_csv(s, in, &sem_contra, &r, erro, sizeof erro) && strstr(erro, "contrapartida") != NULL);
+    CHECK(razao_tamanho(sistema_razao(s)) == 1);
+
+    /* cada linha importada é desfazível */
+    char msg[160];
+    CHECK(sistema_desfazer(s, msg, sizeof msg) && razao_tamanho(sistema_razao(s)) == 0);
+    fclose(in);
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -1008,6 +1138,7 @@ int main(void) {
     teste_persistencia_gravacao();
     teste_persistencia_carga();
     teste_persistencia_volume();
+    teste_importacao();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();
