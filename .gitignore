@@ -2,3 +2,5 @@ build/
 contabil
 *.o
 *.d
+*.dat
+*.dat.tmp

@@ -6,6 +6,18 @@
 
 #include "entrada.h"
 #include "extrato.h"
+#include "persistencia.h"
+
+/* Estado da persistência, definido por ui_executar. */
+static const char *g_arquivo = NULL; /* NULL: persistência desativada */
+static bool g_protegido = false;     /* true: arquivo existente ilegível, não sobrescrever sem confirmar */
+
+static bool confirmar(const char *pergunta) {
+    char linha[LINHA_MAX];
+    printf("%s (s/N): ", pergunta);
+    if (!ler_linha(NULL, linha, sizeof linha)) return false;
+    return strcmp(linha, "s") == 0 || strcmp(linha, "S") == 0 || strcmp(linha, "sim") == 0;
+}
 
 /* ---------- ações ---------- */
 
@@ -403,6 +415,73 @@ static void acao_listar_filtrado(Sistema *s) {
     printf("--- %zu de %zu lançamento(s) ---\n", f.encontrados, razao_tamanho(sistema_razao(s)));
 }
 
+/* ---------- persistência ---------- */
+
+static void resumo_dados(const Sistema *s) {
+    printf("%zu conta(s), %zu lançamento(s), %zu agendamento(s)", plano_tamanho(sistema_plano(s)),
+           razao_tamanho(sistema_razao(s)), agenda_tamanho(sistema_agenda(s)));
+}
+
+static bool gravar(const Sistema *s) {
+    PersistStatus st = persistencia_salvar(s, g_arquivo);
+    if (st == PERSIST_OK) {
+        printf("Dados salvos em '%s' (", g_arquivo);
+        resumo_dados(s);
+        puts(").");
+        g_protegido = false;
+        return true;
+    }
+    printf("ERRO ao salvar '%s': %s.\n", g_arquivo, persistencia_status_msg(st));
+    return false;
+}
+
+static void acao_salvar(Sistema *s) {
+    if (g_arquivo == NULL) {
+        puts("Persistência desativada (programa iniciado com -n).");
+        return;
+    }
+    if (g_protegido &&
+        !confirmar("O arquivo existente não pôde ser lido e será SOBRESCRITO. Continuar?")) {
+        puts("Nada foi salvo.");
+        return;
+    }
+    gravar(s);
+}
+
+static void acao_carregar(Sistema *s) {
+    PersistStatus st;
+    char detalhe[256];
+    if (g_arquivo == NULL) {
+        puts("Persistência desativada (programa iniciado com -n).");
+        return;
+    }
+    if (!confirmar("Isto descarta o que foi feito desde o último salvamento. Continuar?")) {
+        puts("Cancelado.");
+        return;
+    }
+    Sistema *novo = persistencia_carregar(g_arquivo, &st, detalhe, sizeof detalhe);
+    if (novo == NULL) {
+        printf("Não foi possível carregar '%s': %s%s%s. Os dados atuais foram mantidos.\n", g_arquivo,
+               persistencia_status_msg(st), detalhe[0] ? " — " : "", detalhe);
+        return;
+    }
+    sistema_substituir(s, novo);
+    g_protegido = false;
+    printf("Dados recarregados de '%s' (", g_arquivo);
+    resumo_dados(s);
+    puts(").");
+}
+
+static void salvar_ao_sair(const Sistema *s) {
+    if (g_arquivo == NULL) return;
+    if (g_protegido) {
+        printf("O arquivo '%s' NÃO foi sobrescrito (não pôde ser lido ao iniciar). "
+               "Use \"Salvar agora\" para substituí-lo.\n", g_arquivo);
+        return;
+    }
+    gravar(s);
+}
+
 /* ---------- menu ---------- */
 
 typedef struct {
@@ -428,13 +507,17 @@ static const ItemMenu MENU[] = {
     {"14", "Avançar a data atual (efetiva agendamentos vencidos)", acao_avancar_data},
     {"15", "Marcar/desmarcar atributos de um lançamento", acao_atributos},
     {"16", "Listar lançamentos filtrando por atributos", acao_listar_filtrado},
+    {"17", "Salvar dados agora", acao_salvar},
+    {"18", "Recarregar dados do arquivo", acao_carregar},
     {"0", "Sair", NULL},
 };
 
 #define N_MENU (sizeof MENU / sizeof MENU[0])
 
-void ui_executar(Sistema *s) {
+void ui_executar(Sistema *s, const char *arquivo, bool protegido) {
     char opcao[LINHA_MAX];
+    g_arquivo = arquivo;
+    g_protegido = protegido;
     for (;;) {
         char hoje[16];
         data_formatar(sistema_data_atual(s), hoje, sizeof hoje);
@@ -443,9 +526,13 @@ void ui_executar(Sistema *s) {
         for (size_t i = 0; i < N_MENU; i++) printf("%s) %s\n", MENU[i].tecla, MENU[i].rotulo);
         if (!ler_linha("> ", opcao, sizeof opcao)) {
             puts("");
+            salvar_ao_sair(s);
             return;
         }
-        if (strcmp(opcao, "0") == 0) return;
+        if (strcmp(opcao, "0") == 0) {
+            salvar_ao_sair(s);
+            return;
+        }
 
         bool achou = false;
         for (size_t i = 0; i < N_MENU; i++) {

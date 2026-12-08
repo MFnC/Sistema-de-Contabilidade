@@ -29,13 +29,17 @@ test: $(filter-out build/main.o,$(OBJ)) | build
 SESSOES = tests/sessao_fase1.txt tests/sessao_fase2.txt
 
 valgrind: $(BIN)
-	for f in $(SESSOES); do valgrind --leak-check=full --error-exitcode=1 ./$(BIN) < $$f > /dev/null || exit 1; done
+	for f in $(SESSOES); do valgrind --leak-check=full --error-exitcode=1 ./$(BIN) -n < $$f > /dev/null || exit 1; done
 
 asan: | build
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-omit-frame-pointer -o build/contabil_asan $(SRC)
-	for f in $(SESSOES); do ./build/contabil_asan < $$f > /dev/null || exit 1; done
+	for f in $(SESSOES); do ./build/contabil_asan -n < $$f > /dev/null || exit 1; done
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -Isrc -o build/test_asan tests/test_unit.c $(filter-out src/main.c,$(SRC))
 	./build/test_asan
 
-.PHONY: all clean test valgrind asan
+# Teste de ponta a ponta da persistência (salvar, recarregar, arquivo corrompido)
+e2e: $(BIN)
+	bash tests/e2e_persistencia.sh
+
+.PHONY: all clean test valgrind asan e2e
 -include $(OBJ:.o=.d)
