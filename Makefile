@@ -26,7 +26,7 @@ test: $(filter-out build/main.o,$(OBJ)) | build
 
 # Verificação de memória: valgrind (se instalado) ou, como alternativa,
 # AddressSanitizer/UBSan. Roda as sessões gravadas em tests/.
-SESSOES = tests/sessao_fase1.txt tests/sessao_fase2.txt
+SESSOES = tests/sessao_fase1.txt tests/sessao_fase2.txt tests/sessao_fase3.txt
 
 valgrind: $(BIN)
 	for f in $(SESSOES); do valgrind --leak-check=full --error-exitcode=1 ./$(BIN) -n < $$f > /dev/null || exit 1; done
