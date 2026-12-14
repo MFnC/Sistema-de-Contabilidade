@@ -26,7 +26,7 @@ test: $(filter-out build/main.o,$(OBJ)) | build
 
 # Verificação de memória: valgrind (se instalado) ou, como alternativa,
 # AddressSanitizer/UBSan. Roda as sessões gravadas em tests/.
-SESSOES = tests/sessao_fase1.txt tests/sessao_fase2.txt tests/sessao_fase3.txt
+SESSOES = tests/sessao_fase1.txt tests/sessao_fase2.txt tests/sessao_fase3.txt tests/sessao_fase4.txt
 
 valgrind: $(BIN)
 	for f in $(SESSOES); do valgrind --leak-check=full --error-exitcode=1 ./$(BIN) -n < $$f > /dev/null || exit 1; done
@@ -37,9 +37,11 @@ asan: | build
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -Isrc -o build/test_asan tests/test_unit.c $(filter-out src/main.c,$(SRC))
 	./build/test_asan
 
-# Teste de ponta a ponta da persistência (salvar, recarregar, arquivo corrompido)
+# Testes de ponta a ponta: persistência (salvar, recarregar, arquivo corrompido) e
+# relatórios (cruzam os números de um relatório com os de outro, sobre a massa de dados)
 e2e: $(BIN)
 	bash tests/e2e_persistencia.sh
+	bash tests/e2e_relatorios.sh
 
 # Gera demo.dat: seis meses de dados realistas para a demonstração (./contabil demo.dat)
 demo: $(filter-out build/main.o,$(OBJ)) tools/gerar_demo.c | build
