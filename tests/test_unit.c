@@ -15,6 +15,7 @@
 #include "lancamento.h"
 #include "persistencia.h"
 #include "pilha.h"
+#include "relatorios.h"
 #include "razao.h"
 #include "sistema.h"
 #include "dinheiro.h"
@@ -1102,6 +1103,131 @@ static void teste_importacao(void) {
     sistema_destruir(s);
 }
 
+/* ---- relatórios ---- */
+
+/* Cenário pequeno com resultado conhecido (valores em centavos x100):
+ *  1) 01/01 saldos iniciais: Banco D 1000, Carteira D 200 / PL C 1200
+ *  2) 05/01 salário:  Banco D 3000 / Salário C 3000
+ *  3) 10/01 mercado no cartão: Mercado D 400 / Cartão C 400
+ *  4) 06/02 aluguel:  Aluguel D 1000 / Banco C 1000
+ *  5) 15/02 mercado na carteira: Mercado D 150 / Carteira C 150
+ *  6) 05/02 salário (digitado depois, retroativo): Banco D 3000 / Salário C 3000
+ *  7) 20/03 paga o cartão: Cartão D 400 / Banco C 400
+ *  8) 25/03 mercado no cartão: Mercado D 300 / Cartão C 300                          */
+static bool lanc2(Sistema *s, const char *data, const char *desc, const char *d1, Dinheiro v1,
+                  const char *d2, Dinheiro v2, const char *c, Dinheiro vc) {
+    Lancamento l;
+    char erro[160];
+    lancamento_iniciar(&l);
+    data_ler(data, &l.data);
+    snprintf(l.descricao, sizeof l.descricao, "%s", desc);
+    lancamento_adicionar_partida(&l, d1, NATUREZA_DEBITO, v1);
+    if (d2) lancamento_adicionar_partida(&l, d2, NATUREZA_DEBITO, v2);
+    lancamento_adicionar_partida(&l, c, NATUREZA_CREDITO, vc);
+    bool ok = sistema_registrar(s, &l, erro, sizeof erro);
+    lancamento_liberar(&l);
+    return ok;
+}
+
+static Sistema *sistema_relatorios(void) {
+    Sistema *s = sistema_criar();
+    sistema_criar_conta(s, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(s, "1.1", "Banco", CONTA_ATIVO);
+    sistema_criar_conta(s, "1.2", "Carteira", CONTA_ATIVO);
+    sistema_criar_conta(s, "2", "Passivo", CONTA_PASSIVO);
+    sistema_criar_conta(s, "2.1", "Cartão", CONTA_PASSIVO);
+    sistema_criar_conta(s, "3", "Receita", CONTA_RECEITA);
+    sistema_criar_conta(s, "3.1", "Salário", CONTA_RECEITA);
+    sistema_criar_conta(s, "4", "Despesa", CONTA_DESPESA);
+    sistema_criar_conta(s, "4.1", "Mercado", CONTA_DESPESA);
+    sistema_criar_conta(s, "4.2", "Moradia", CONTA_DESPESA);
+    sistema_criar_conta(s, "4.2.1", "Aluguel", CONTA_DESPESA);
+    sistema_criar_conta(s, "5", "Patrimônio líquido", CONTA_PATRIMONIO);
+    sistema_criar_conta(s, "5.1", "Saldos iniciais", CONTA_PATRIMONIO);
+    lanc2(s, "01/01/2026", "Saldos iniciais", "1.1", 100000, "1.2", 20000, "5.1", 120000);
+    lanc2(s, "05/01/2026", "Salário", "1.1", 300000, NULL, 0, "3.1", 300000);
+    lanc2(s, "10/01/2026", "Mercado no cartão", "4.1", 40000, NULL, 0, "2.1", 40000);
+    lanc2(s, "06/02/2026", "Aluguel", "4.2.1", 100000, NULL, 0, "1.1", 100000);
+    lanc2(s, "15/02/2026", "Mercado na carteira", "4.1", 15000, NULL, 0, "1.2", 15000);
+    lanc2(s, "05/02/2026", "Salário", "1.1", 300000, NULL, 0, "3.1", 300000);
+    lanc2(s, "20/03/2026", "Paga o cartão", "2.1", 40000, NULL, 0, "1.1", 40000);
+    lanc2(s, "25/03/2026", "Mercado no cartão", "4.1", 30000, NULL, 0, "2.1", 30000);
+    return s;
+}
+
+/* Executa um relatório em um arquivo temporário e devolve o texto. */
+static char saida_rel[16384];
+
+static void captura(FILE *f) {
+    rewind(f);
+    size_t n = fread(saida_rel, 1, sizeof saida_rel - 1, f);
+    saida_rel[n] = '\0';
+}
+
+static void teste_balancete(void) {
+    Sistema *s = sistema_relatorios();
+    Data ini, fim;
+    ResumoBalancete r;
+    char erro[160];
+    FILE *f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    data_ler("31/03/2026", &fim);
+
+    CHECK(relatorio_balancete(s, ini, fim, FORMATO_CSV, f, &r, erro, sizeof erro));
+    CHECK(r.total_debitos == 945000 && r.total_creditos == 945000);
+    CHECK(r.total_devedor == 750000 && r.total_credor == 750000 && r.fecha);
+    captura(f);
+    /* Banco: 1000+3000+3000-1000-400 = 5.600 devedor; Cartão: credor 300 */
+    CHECK(strstr(saida_rel, "1.1;Banco;Ativo;0,00;0,00;7000,00;1400,00;5600,00;0,00\n") != NULL);
+    CHECK(strstr(saida_rel, "2.1;Cartão;Passivo;0,00;0,00;400,00;700,00;0,00;300,00\n") != NULL);
+    CHECK(strstr(saida_rel, "TOTAL;;;;;9450,00;9450,00;7500,00;7500,00\n") != NULL);
+    /* conta-pai agrega as subcontas: Ativo = Banco + Carteira */
+    CHECK(strstr(saida_rel, "1;Ativo;Ativo;0,00;0,00;7200,00;1550,00;5650,00;0,00\n") != NULL);
+    CHECK(strstr(saida_rel, "4.2.1;Aluguel;") != NULL && strstr(saida_rel, "9;") == NULL);
+    fclose(f);
+
+    /* período do meio: o saldo inicial vem do que aconteceu antes */
+    f = tmpfile();
+    data_ler("01/02/2026", &ini);
+    CHECK(relatorio_balancete(s, ini, fim, FORMATO_CSV, f, &r, erro, sizeof erro) && r.fecha);
+    captura(f);
+    CHECK(strstr(saida_rel, "1.1;Banco;Ativo;4000,00;0,00;3000,00;1400,00;5600,00;0,00\n") != NULL);
+    CHECK(r.total_debitos == 485000 && r.total_creditos == 485000); /* 3000+1000+150+400+300 */
+    fclose(f);
+
+    /* texto: título, linhas hierárquicas e a verificação */
+    f = tmpfile();
+    CHECK(relatorio_balancete(s, ini, fim, FORMATO_TEXTO, f, NULL, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "BALANCETE DE VERIFICAÇÃO — 01/02/2026 a 31/03/2026") != NULL);
+    CHECK(strstr(saida_rel, "  1.1 Banco") != NULL && strstr(saida_rel, "Verificação: OK") != NULL);
+    fclose(f);
+
+    /* período sem movimento: tudo omitido, mas o balancete continua fechando */
+    f = tmpfile();
+    data_ler("01/06/2027", &ini);
+    data_ler("30/06/2027", &fim);
+    CHECK(relatorio_balancete(s, ini, fim, FORMATO_CSV, f, &r, erro, sizeof erro) && r.fecha);
+    CHECK(r.total_debitos == 0 && r.total_creditos == 0);
+    CHECK(r.total_devedor == 750000 && r.total_credor == 750000); /* saldos acumulados continuam */
+    fclose(f);
+
+    /* datas invertidas e invalidas */
+    data_ler("31/03/2026", &ini);
+    data_ler("01/01/2026", &fim);
+    CHECK(!relatorio_balancete(s, ini, fim, FORMATO_TEXTO, stdout, NULL, erro, sizeof erro));
+    CHECK(strstr(erro, "posterior") != NULL);
+    Data ruim = {2026, 2, 31};
+    CHECK(!relatorio_balancete(s, ruim, fim, FORMATO_TEXTO, stdout, NULL, erro, sizeof erro));
+
+    Data a, b;
+    CHECK(relatorio_limites(s, &a, &b) && a.mes == 1 && a.dia == 1 && b.mes == 3 && b.dia == 25);
+    sistema_destruir(s);
+    Sistema *vazio = sistema_criar();
+    CHECK(!relatorio_limites(vazio, &a, &b));
+    sistema_destruir(vazio);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -1139,6 +1265,7 @@ int main(void) {
     teste_persistencia_carga();
     teste_persistencia_volume();
     teste_importacao();
+    teste_balancete();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();

@@ -1,0 +1,327 @@
+#include "relatorios.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* ====================================================================== */
+/* Utilidades de saída                                                    */
+/* ====================================================================== */
+
+/* Largura em colunas = número de pontos de código UTF-8 (bytes de continuação
+ * 10xxxxxx não contam), para que nomes acentuados fiquem alinhados. */
+static int largura_utf8(const char *s) {
+    int n = 0;
+    for (; *s; s++)
+        if (((unsigned char)*s & 0xC0u) != 0x80u) n++;
+    return n;
+}
+
+/* Texto alinhado à esquerda em `largura` colunas (corta se for maior). */
+static void campo(FILE *out, const char *s, int largura) {
+    int w = largura_utf8(s);
+    if (w <= largura) {
+        fputs(s, out);
+        for (int i = w; i < largura; i++) fputc(' ', out);
+        return;
+    }
+    int n = 0;
+    for (const char *p = s; *p; p++) {
+        if (((unsigned char)*p & 0xC0u) != 0x80u) {
+            if (n == largura) break;
+            n++;
+        }
+        fputc(*p, out);
+    }
+}
+
+static void num(FILE *out, Dinheiro v, int largura) {
+    char b[48];
+    dinheiro_formatar(v, b, sizeof b);
+    fprintf(out, "%*s", largura, b);
+}
+
+/* Valor líquido com sufixo D (devedor) ou C (credor): "1.200,00 D". */
+static void num_dc(FILE *out, Dinheiro liquido, int largura) {
+    char f[48], b[64];
+    dinheiro_formatar(liquido < 0 ? -liquido : liquido, f, sizeof f);
+    snprintf(b, sizeof b, "%s%s", f, liquido > 0 ? " D" : liquido < 0 ? " C" : "  ");
+    fprintf(out, "%*s", largura, b);
+}
+
+static void linha_tracos(FILE *out, int n) {
+    for (int i = 0; i < n; i++) fputc('-', out);
+    fputc('\n', out);
+}
+
+static void csv_texto(FILE *out, const char *s) {
+    if (strpbrk(s, ";\"\r\n") == NULL) {
+        fputs(s, out);
+        return;
+    }
+    fputc('"', out);
+    for (; *s; s++) {
+        if (*s == '"') fputc('"', out);
+        fputc(*s, out);
+    }
+    fputc('"', out);
+}
+
+/* "1234,56" (sem separador de milhar). */
+static void csv_num(FILE *out, Dinheiro v) {
+    char f[48], g[48];
+    size_t j = 0;
+    dinheiro_formatar(v, f, sizeof f);
+    for (size_t i = 0; f[i]; i++)
+        if (f[i] != '.') g[j++] = f[i];
+    g[j] = '\0';
+    fputs(g, out);
+}
+
+static void msg_erro(char *erro, size_t n, const char *texto) {
+    if (erro != NULL && n > 0) snprintf(erro, n, "%s", texto);
+}
+
+static bool periodo_valido(Data ini, Data fim, char *erro, size_t n) {
+    if (!data_valida(ini.ano, ini.mes, ini.dia) || !data_valida(fim.ano, fim.mes, fim.dia)) {
+        msg_erro(erro, n, "data inválida");
+        return false;
+    }
+    if (data_comparar(ini, fim) > 0) {
+        msg_erro(erro, n, "a data inicial é posterior à data final");
+        return false;
+    }
+    return true;
+}
+
+typedef struct {
+    Data primeira, ultima;
+    bool vazio;
+} CtxLimites;
+
+static bool visita_limites(const Lancamento *l, void *ctx) {
+    CtxLimites *c = ctx;
+    if (c->vazio) {
+        c->primeira = l->data;
+        c->vazio = false;
+    }
+    c->ultima = l->data; /* o razão está em ordem cronológica */
+    return true;
+}
+
+bool relatorio_limites(const Sistema *s, Data *primeira, Data *ultima) {
+    CtxLimites c = {{0, 0, 0}, {0, 0, 0}, true};
+    razao_percorrer(sistema_razao(s), visita_limites, &c);
+    if (c.vazio) return false;
+    *primeira = c.primeira;
+    *ultima = c.ultima;
+    return true;
+}
+
+/* ====================================================================== */
+/* Balancete de verificação                                               */
+/* ====================================================================== */
+
+typedef struct {
+    InfoConta info;
+    int nivel;
+    Dinheiro ini_d, ini_c; /* movimento ANTES do período (próprio da conta) */
+    Dinheiro per_d, per_c; /* movimento DENTRO do período (próprio da conta) */
+} Linha;
+
+typedef struct {
+    Linha *v;
+    size_t n, cap;
+    bool sem_memoria;
+} Linhas;
+
+/* O plano chega em pré-ordem, ou seja, ordenado por código: dá para usar busca binária. */
+static void coleta_conta(const InfoConta *c, int nivel, Dinheiro saldo, void *ctx) {
+    (void)saldo;
+    Linhas *L = ctx;
+    if (L->sem_memoria) return;
+    if (L->n == L->cap) {
+        size_t nova = L->cap ? L->cap * 2 : 32;
+        Linha *novo = realloc(L->v, nova * sizeof(Linha));
+        if (novo == NULL) {
+            L->sem_memoria = true;
+            return;
+        }
+        L->v = novo;
+        L->cap = nova;
+    }
+    Linha *x = &L->v[L->n++];
+    memset(x, 0, sizeof *x);
+    x->info = *c;
+    x->nivel = nivel;
+}
+
+static long achar_linha(const Linhas *L, const char *codigo) {
+    size_t lo = 0, hi = L->n;
+    while (lo < hi) {
+        size_t meio = lo + (hi - lo) / 2;
+        int c = codigo_comparar(L->v[meio].info.codigo, codigo);
+        if (c == 0) return (long)meio;
+        if (c < 0) lo = meio + 1;
+        else hi = meio;
+    }
+    return -1;
+}
+
+typedef struct {
+    Linhas *L;
+    Data ini, fim;
+} CtxMov;
+
+static bool acumula_movimento(const Lancamento *l, void *ctx) {
+    CtxMov *c = ctx;
+    if (data_comparar(l->data, c->fim) > 0) return false; /* cronológico: o resto é posterior */
+    bool antes = data_comparar(l->data, c->ini) < 0;
+    for (size_t i = 0; i < l->n_partidas; i++) {
+        const Partida *p = &l->partidas[i];
+        long k = achar_linha(c->L, p->conta);
+        if (k < 0) continue;
+        Linha *x = &c->L->v[k];
+        if (p->natureza == NATUREZA_DEBITO) {
+            if (antes) x->ini_d += p->valor;
+            else x->per_d += p->valor;
+        } else {
+            if (antes) x->ini_c += p->valor;
+            else x->per_c += p->valor;
+        }
+    }
+    return true;
+}
+
+/* Soma, em `ag`, cada conta com todos os seus descendentes (contíguos no vetor). */
+static void agrega(const Linhas *L, Linha *ag) {
+    for (size_t i = 0; i < L->n; i++) {
+        ag[i] = L->v[i];
+        for (size_t j = i + 1; j < L->n && L->v[j].nivel > L->v[i].nivel; j++) {
+            ag[i].ini_d += L->v[j].ini_d;
+            ag[i].ini_c += L->v[j].ini_c;
+            ag[i].per_d += L->v[j].per_d;
+            ag[i].per_c += L->v[j].per_c;
+        }
+    }
+}
+
+static bool linha_vazia(const Linha *x) {
+    return x->ini_d == 0 && x->ini_c == 0 && x->per_d == 0 && x->per_c == 0;
+}
+
+bool relatorio_balancete(const Sistema *s, Data ini, Data fim, FormatoRelatorio fmt, FILE *out,
+                         ResumoBalancete *resumo, char *erro, size_t n) {
+    ResumoBalancete local;
+    if (resumo == NULL) resumo = &local;
+    memset(resumo, 0, sizeof *resumo);
+    if (!periodo_valido(ini, fim, erro, n)) return false;
+
+    Linhas L = {NULL, 0, 0, false};
+    plano_percorrer(sistema_plano(s), coleta_conta, &L);
+    Linha *ag = L.sem_memoria ? NULL : malloc((L.n + 1) * sizeof(Linha));
+    if (L.sem_memoria || ag == NULL) {
+        free(L.v);
+        free(ag);
+        msg_erro(erro, n, "memória insuficiente");
+        return false;
+    }
+    CtxMov c = {&L, ini, fim};
+    razao_percorrer(sistema_razao(s), acumula_movimento, &c);
+    agrega(&L, ag);
+
+    /* totais: só contas de nível 1 (cada lançamento já está dentro de uma delas) */
+    Dinheiro sd = 0, sc = 0;
+    for (size_t i = 0; i < L.n; i++) {
+        if (ag[i].nivel != 1) continue;
+        resumo->total_debitos += ag[i].per_d;
+        resumo->total_creditos += ag[i].per_c;
+        Dinheiro fin = (ag[i].ini_d + ag[i].per_d) - (ag[i].ini_c + ag[i].per_c);
+        if (fin > 0) sd += fin;
+        else sc += -fin;
+    }
+    resumo->total_devedor = sd;
+    resumo->total_credor = sc;
+    resumo->fecha = resumo->total_debitos == resumo->total_creditos && sd == sc;
+
+    char sini[16], sfim[16];
+    data_formatar(ini, sini, sizeof sini);
+    data_formatar(fim, sfim, sizeof sfim);
+
+    if (fmt == FORMATO_CSV) {
+        fputs("codigo;conta;tipo;saldo_inicial_devedor;saldo_inicial_credor;debitos;creditos;"
+              "saldo_final_devedor;saldo_final_credor\n", out);
+        for (size_t i = 0; i < L.n; i++) {
+            if (linha_vazia(&ag[i])) continue;
+            Dinheiro in = ag[i].ini_d - ag[i].ini_c;
+            Dinheiro fin = (ag[i].ini_d + ag[i].per_d) - (ag[i].ini_c + ag[i].per_c);
+            csv_texto(out, ag[i].info.codigo);
+            fputc(';', out);
+            csv_texto(out, ag[i].info.nome);
+            fprintf(out, ";%s;", tipo_nome(ag[i].info.tipo));
+            csv_num(out, in > 0 ? in : 0);
+            fputc(';', out);
+            csv_num(out, in < 0 ? -in : 0);
+            fputc(';', out);
+            csv_num(out, ag[i].per_d);
+            fputc(';', out);
+            csv_num(out, ag[i].per_c);
+            fputc(';', out);
+            csv_num(out, fin > 0 ? fin : 0);
+            fputc(';', out);
+            csv_num(out, fin < 0 ? -fin : 0);
+            fputc('\n', out);
+        }
+        fputs("TOTAL;;;;;", out);
+        csv_num(out, resumo->total_debitos);
+        fputc(';', out);
+        csv_num(out, resumo->total_creditos);
+        fputc(';', out);
+        csv_num(out, resumo->total_devedor);
+        fputc(';', out);
+        csv_num(out, resumo->total_credor);
+        fputc('\n', out);
+    } else {
+        fprintf(out, "BALANCETE DE VERIFICAÇÃO — %s a %s\n", sini, sfim);
+        fputs("Saldo inicial = até o dia anterior ao início; saldo final = acumulado até a data final.\n", out);
+        fputs("Subcontas são somadas nas contas-pai; contas sem movimento nem saldo são omitidas.\n\n", out);
+        campo(out, "Conta", 38);
+        fprintf(out, "%16s%15s%15s%16s%15s\n", "Saldo inicial", "Débitos", "Créditos", "Saldo devedor",
+                "Saldo credor");
+        linha_tracos(out, 38 + 16 + 15 + 15 + 16 + 15);
+        for (size_t i = 0; i < L.n; i++) {
+            if (linha_vazia(&ag[i])) continue;
+            char rotulo[COD_MAX + NOME_MAX + 8];
+            snprintf(rotulo, sizeof rotulo, "%*s%s %s", 2 * (ag[i].nivel - 1), "", ag[i].info.codigo,
+                     ag[i].info.nome);
+            campo(out, rotulo, 38);
+            num_dc(out, ag[i].ini_d - ag[i].ini_c, 16);
+            num(out, ag[i].per_d, 15);
+            num(out, ag[i].per_c, 15);
+            Dinheiro fin = (ag[i].ini_d + ag[i].per_d) - (ag[i].ini_c + ag[i].per_c);
+            if (fin > 0) num(out, fin, 16);
+            else fprintf(out, "%16s", "");
+            if (fin < 0) num(out, -fin, 15);
+            else fprintf(out, "%15s", "");
+            fputc('\n', out);
+        }
+        linha_tracos(out, 38 + 16 + 15 + 15 + 16 + 15);
+        campo(out, "TOTAIS", 38);
+        fprintf(out, "%16s", "");
+        num(out, resumo->total_debitos, 15);
+        num(out, resumo->total_creditos, 15);
+        num(out, resumo->total_devedor, 16);
+        num(out, resumo->total_credor, 15);
+        fputc('\n', out);
+        if (resumo->fecha) {
+            fputs("\nVerificação: OK — débitos = créditos e saldos devedores = saldos credores.\n", out);
+        } else {
+            char a[48], b[48];
+            dinheiro_formatar(resumo->total_debitos - resumo->total_creditos, a, sizeof a);
+            dinheiro_formatar(resumo->total_devedor - resumo->total_credor, b, sizeof b);
+            fprintf(out, "\nVerificação: DIFERENÇA — débitos-créditos = %s; devedores-credores = %s\n", a, b);
+        }
+    }
+    free(L.v);
+    free(ag);
+    return true;
+}
