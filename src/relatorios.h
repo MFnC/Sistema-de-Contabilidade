@@ -39,4 +39,13 @@ bool relatorio_balancete(const Sistema *s, Data ini, Data fim, FormatoRelatorio 
 bool relatorio_extrato(const Sistema *s, const char *conta, Data ini, Data fim, FormatoRelatorio fmt,
                        FILE *out, char *erro, size_t n);
 
+/* ---- Relatórios livres do grupo ---- */
+
+/* Fluxo de caixa mês a mês de uma conta de ATIVO (ex.: bancos, carteira). Para cada
+ * lançamento conta-se a variação LÍQUIDA sobre a conta e suas subcontas: positiva =
+ * entrada, negativa = saída (transferências entre subcontas se anulam). Mostra
+ * entradas, saídas, líquido e saldo acumulado por mês, começando do saldo anterior. */
+bool relatorio_fluxo_caixa(const Sistema *s, const char *conta, Data ini, Data fim, FormatoRelatorio fmt,
+                           FILE *out, char *erro, size_t n);
+
 #endif

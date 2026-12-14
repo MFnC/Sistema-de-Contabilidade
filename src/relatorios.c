@@ -477,3 +477,152 @@ bool relatorio_extrato(const Sistema *s, const char *conta, Data ini, Data fim, 
     }
     return true;
 }
+
+/* ====================================================================== */
+/* Fluxo de caixa mês a mês                                               */
+/* ====================================================================== */
+
+#define MAX_MESES 1200 /* 100 anos */
+
+static int chave_mes(Data d) {
+    return d.ano * 12 + (d.mes - 1);
+}
+
+static void mes_texto(int chave, FormatoRelatorio fmt, char *buf, size_t n) {
+    if (fmt == FORMATO_CSV) snprintf(buf, n, "%04d-%02d", chave / 12, chave % 12 + 1);
+    else snprintf(buf, n, "%02d/%04d", chave % 12 + 1, chave / 12);
+}
+
+/* Aloca vetores zerados para os meses de [ini, fim]; retorna a quantidade (0 = erro). */
+static int meses_do_periodo(Data ini, Data fim, char *erro, size_t n) {
+    int total = chave_mes(fim) - chave_mes(ini) + 1;
+    if (total > MAX_MESES) {
+        msg_erro(erro, n, "período longo demais para um relatório mensal (máximo de 100 anos)");
+        return 0;
+    }
+    return total;
+}
+
+typedef struct {
+    const char *conta;
+    Data ini, fim;
+    int chave_ini;
+    Dinheiro saldo_inicial; /* variação líquida (D - C) antes do período */
+    Dinheiro *entradas, *saidas;
+} CtxFluxo;
+
+static bool visita_fluxo(const Lancamento *l, void *ctx) {
+    CtxFluxo *c = ctx;
+    if (data_comparar(l->data, c->fim) > 0) return false;
+    Dinheiro liquido = 0;
+    bool toca = false;
+    for (size_t i = 0; i < l->n_partidas; i++) {
+        const Partida *p = &l->partidas[i];
+        if (!toca_conta(p->conta, c->conta)) continue;
+        toca = true;
+        liquido += (p->natureza == NATUREZA_DEBITO) ? p->valor : -p->valor;
+    }
+    if (!toca || liquido == 0) return true; /* transferência interna: não é fluxo */
+    if (data_comparar(l->data, c->ini) < 0) {
+        c->saldo_inicial += liquido;
+        return true;
+    }
+    int m = chave_mes(l->data) - c->chave_ini;
+    if (liquido > 0) c->entradas[m] += liquido;
+    else c->saidas[m] += -liquido;
+    return true;
+}
+
+bool relatorio_fluxo_caixa(const Sistema *s, const char *conta, Data ini, Data fim, FormatoRelatorio fmt,
+                           FILE *out, char *erro, size_t n) {
+    InfoConta info;
+    if (!periodo_valido(ini, fim, erro, n)) return false;
+    if (!plano_obter(sistema_plano(s), conta, &info)) {
+        msg_erro(erro, n, "conta inexistente");
+        return false;
+    }
+    if (info.tipo != CONTA_ATIVO) {
+        msg_erro(erro, n, "o fluxo de caixa se aplica a contas de ativo (ex.: bancos, carteira)");
+        return false;
+    }
+    int meses = meses_do_periodo(ini, fim, erro, n);
+    if (meses == 0) return false;
+
+    CtxFluxo c = {info.codigo, ini, fim, chave_mes(ini), 0, NULL, NULL};
+    c.entradas = calloc((size_t)meses, sizeof(Dinheiro));
+    c.saidas = calloc((size_t)meses, sizeof(Dinheiro));
+    if (c.entradas == NULL || c.saidas == NULL) {
+        free(c.entradas);
+        free(c.saidas);
+        msg_erro(erro, n, "memória insuficiente");
+        return false;
+    }
+    razao_percorrer(sistema_razao(s), visita_fluxo, &c);
+
+    char sini[16], sfim[16], mes[16];
+    data_formatar(ini, sini, sizeof sini);
+    data_formatar(fim, sfim, sizeof sfim);
+    Dinheiro acumulado = c.saldo_inicial, tot_e = 0, tot_s = 0;
+
+    if (fmt == FORMATO_CSV) {
+        fputs("mes;entradas;saidas;liquido;saldo_acumulado\nsaldo_inicial;;;;", out);
+        csv_num(out, acumulado);
+        fputc('\n', out);
+    } else {
+        fprintf(out, "FLUXO DE CAIXA — %s %s — %s a %s\n", info.codigo, info.nome, sini, sfim);
+        fputs("Entradas e saídas = variação líquida de cada lançamento na conta (e subcontas);\n"
+              "transferências entre subcontas se anulam.\n\n", out);
+        fprintf(out, "%-13s%14s%14s%14s%18s\n", "Mês", "Entradas", "Saídas", "Líquido", "Saldo acumulado");
+        linha_tracos(out, 13 + 14 + 14 + 14 + 18);
+        campo(out, "Saldo inicial", 13);
+        fprintf(out, "%42s", "");
+        num(out, acumulado, 18);
+        fputc('\n', out);
+    }
+    for (int m = 0; m < meses; m++) {
+        Dinheiro liquido = c.entradas[m] - c.saidas[m];
+        acumulado += liquido;
+        tot_e += c.entradas[m];
+        tot_s += c.saidas[m];
+        mes_texto(c.chave_ini + m, fmt, mes, sizeof mes);
+        if (fmt == FORMATO_CSV) {
+            fprintf(out, "%s;", mes);
+            csv_num(out, c.entradas[m]);
+            fputc(';', out);
+            csv_num(out, c.saidas[m]);
+            fputc(';', out);
+            csv_num(out, liquido);
+            fputc(';', out);
+            csv_num(out, acumulado);
+            fputc('\n', out);
+        } else {
+            campo(out, mes, 13);
+            num(out, c.entradas[m], 14);
+            num(out, c.saidas[m], 14);
+            num(out, liquido, 14);
+            num(out, acumulado, 18);
+            fputc('\n', out);
+        }
+    }
+    if (fmt == FORMATO_CSV) {
+        fputs("TOTAL;", out);
+        csv_num(out, tot_e);
+        fputc(';', out);
+        csv_num(out, tot_s);
+        fputc(';', out);
+        csv_num(out, tot_e - tot_s);
+        fputc(';', out);
+        csv_num(out, acumulado);
+        fputc('\n', out);
+    } else {
+        linha_tracos(out, 13 + 14 + 14 + 14 + 18);
+        campo(out, "TOTAL", 13);
+        num(out, tot_e, 14);
+        num(out, tot_s, 14);
+        num(out, tot_e - tot_s, 14);
+        fputc('\n', out);
+    }
+    free(c.entradas);
+    free(c.saidas);
+    return true;
+}

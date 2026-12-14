@@ -1310,6 +1310,65 @@ static void teste_extrato_periodo(void) {
     sistema_destruir(s);
 }
 
+static void teste_fluxo_caixa(void) {
+    Sistema *s = sistema_relatorios();
+    Data ini, fim;
+    char erro[200];
+    FILE *f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    data_ler("31/03/2026", &fim);
+
+    CHECK(relatorio_fluxo_caixa(s, "1.1", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strcmp(saida_rel,
+                 "mes;entradas;saidas;liquido;saldo_acumulado\n"
+                 "saldo_inicial;;;;0,00\n"
+                 "2026-01;4000,00;0,00;4000,00;4000,00\n"
+                 "2026-02;3000,00;1000,00;2000,00;6000,00\n"
+                 "2026-03;0,00;400,00;-400,00;5600,00\n"
+                 "TOTAL;7000,00;1400,00;5600,00;5600,00\n") == 0);
+    fclose(f);
+
+    /* conta-pai (ativo todo): inclui a carteira; transferência interna não conta */
+    f = tmpfile();
+    CHECK(relatorio_fluxo_caixa(s, "1", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "2026-01;4200,00;0,00;4200,00;4200,00\n") != NULL);
+    CHECK(strstr(saida_rel, "2026-02;3000,00;1150,00;1850,00;6050,00\n") != NULL);
+    CHECK(strstr(saida_rel, "2026-03;0,00;400,00;-400,00;5650,00\n") != NULL);
+    fclose(f);
+
+    /* período que corta os meses: o saldo inicial vem do que veio antes, e meses vazios aparecem */
+    f = tmpfile();
+    data_ler("15/01/2026", &ini);
+    data_ler("15/03/2026", &fim);
+    CHECK(relatorio_fluxo_caixa(s, "1.1", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "saldo_inicial;;;;4000,00\n2026-01;0,00;0,00;0,00;4000,00\n") != NULL);
+    CHECK(strstr(saida_rel, "2026-03;0,00;0,00;0,00;6000,00\n") != NULL); /* 20/03 ficou de fora */
+    fclose(f);
+
+    /* texto */
+    f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    data_ler("31/03/2026", &fim);
+    CHECK(relatorio_fluxo_caixa(s, "1.1", ini, fim, FORMATO_TEXTO, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "FLUXO DE CAIXA — 1.1 Banco — 01/01/2026 a 31/03/2026") != NULL);
+    CHECK(strstr(saida_rel, "01/2026") != NULL && strstr(saida_rel, "4.000,00") != NULL);
+    CHECK(strstr(saida_rel, "TOTAL") != NULL && strstr(saida_rel, "5.600,00") != NULL);
+    fclose(f);
+
+    /* erros: conta que não é ativo, inexistente, período gigante */
+    CHECK(!relatorio_fluxo_caixa(s, "2.1", ini, fim, FORMATO_TEXTO, stdout, erro, sizeof erro));
+    CHECK(strstr(erro, "ativo") != NULL);
+    CHECK(!relatorio_fluxo_caixa(s, "9", ini, fim, FORMATO_TEXTO, stdout, erro, sizeof erro));
+    Data longe_ini = {1900, 1, 1}, longe_fim = {2200, 12, 31};
+    CHECK(!relatorio_fluxo_caixa(s, "1", longe_ini, longe_fim, FORMATO_TEXTO, stdout, erro, sizeof erro));
+    CHECK(strstr(erro, "longo demais") != NULL);
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -1349,6 +1408,7 @@ int main(void) {
     teste_importacao();
     teste_balancete();
     teste_extrato_periodo();
+    teste_fluxo_caixa();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();
