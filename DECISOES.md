@@ -344,9 +344,124 @@ total de débitos = total de créditos.
 | Filtrar listagem por atributos | O(m) (uma comparação de máscara por lançamento) |
 | Importar CSV de L linhas | O(L) + L inserções no razão |
 
+---
+
+## Fase 4 — Relatórios e apresentação
+
+### (a) O que foi construído
+
+Um módulo novo, `relatorios.c`, com **cinco relatórios**: dois obrigatórios e três
+livres. Todos são funções que recebem o sistema, um período e um `FILE *` de saída, e
+podem sair em **texto** (para ler no terminal) ou em **CSV** (`;` como separador,
+vírgula decimal e sem separador de milhar, para abrir direto em planilhas em português).
+Isso cumpre também a sugestão de "exportar qualquer relatório para CSV".
+
+| Relatório | Tipo | O que mostra |
+|---|---|---|
+| Balancete de verificação | obrigatório | todas as contas em hierarquia: saldo inicial, débitos e créditos do período, saldo final devedor/credor, totais e a verificação de que fecha |
+| Extrato de conta por período | obrigatório | lançamentos de uma conta (e subcontas) entre duas datas, com **saldo acumulado linha a linha** |
+| Fluxo de caixa mensal | livre | entradas, saídas, líquido e saldo acumulado por mês de uma conta de ativo |
+| Despesas (ou receitas) por categoria | livre | valor, percentual e **gráfico de barras em ASCII** por categoria |
+| Evolução do patrimônio líquido | livre | ativos, passivos, patrimônio, variação, resultado do mês e gráfico de barras |
+
+**Nenhuma estrutura de dados nova foi necessária.** Os relatórios apenas *percorrem* os
+TADs que já existiam (`plano_percorrer`, `razao_percorrer`) e acumulam resultados em
+vetores temporários. Isso só foi possível porque os TADs opacos expõem percursos sem
+revelar a representação, e porque o razão **já está em ordem cronológica**.
+
+### (b) Decisões e justificativas
+
+**Uma única passada pelo razão, com parada antecipada.** Como os lançamentos estão
+sempre ordenados por data (decisão da Fase 2), cada relatório percorre o razão uma vez,
+em ordem, e **para no primeiro lançamento posterior à data final**. Um relatório de
+janeiro não lê os lançamentos de dezembro. Se o razão fosse um vetor desordenado, seria
+preciso ordenar ou varrer tudo a cada relatório.
+
+**Balancete: vetor de linhas em pré-ordem + busca binária + soma de trechos contíguos.**
+O plano chega em pré-ordem, ou seja, **ordenado por código** e com os descendentes de
+uma conta logo depois dela. Montamos um vetor de linhas a partir dele e, para cada
+partida, achamos a linha por **busca binária** (O(log n)). Depois, o valor de uma
+conta-pai é a soma do trecho contíguo de seus descendentes. Para não contar duas vezes,
+os **totais usam só as contas de nível 1**. A prova de que o balancete fecha é dupla:
+(1) débitos do período = créditos do período e (2) soma dos saldos devedores = soma dos
+saldos credores. O relatório diz `Verificação: OK` ou mostra a diferença.
+
+**Saldo inicial, movimento do período e saldo final.** Cada lançamento cai em um de dois
+baldes: *antes do início* (vira saldo inicial) ou *dentro do período* (vira movimento).
+O saldo final é o inicial mais o movimento. Assim o mesmo balancete serve para o mês, o
+trimestre ou o ano.
+
+**Extrato: saldo no sentido natural da conta.** Para contas de ativo e despesa o saldo
+cresce com débitos; para as demais, com créditos. O saldo acumulado começa pelo saldo
+anterior ao período (calculado na mesma passada). Uma conta-pai inclui suas subcontas.
+
+**Fluxo de caixa: variação *líquida* por lançamento.** Para cada lançamento soma-se o
+efeito líquido (débitos - créditos) sobre a conta e suas subcontas: se positivo, é
+entrada; se negativo, saída. Uma transferência entre duas contas de banco tem efeito
+zero sobre "Bancos" e **não** vira entrada e saída ao mesmo tempo. Restringimos a contas
+de ativo porque "caixa" só faz sentido para elas.
+
+**Categorias: subcontas diretas da raiz.** Cada categoria soma toda a sua subárvore
+(ex.: "Moradia" inclui Aluguel, Condomínio, Energia...). Movimento lançado diretamente
+na própria raiz aparece como uma categoria à parte ("lançado direto em 4"), para que o
+total sempre bata com o saldo da conta. As barras são proporcionais ao maior valor
+(40 colunas).
+
+**Patrimônio = ativos - passivos.** Calculado ao fim de cada mês; a variação é a
+diferença para o mês anterior (o primeiro compara com o patrimônio anterior ao período).
+O "resultado do mês" (receitas - despesas) mostra *por que* o patrimônio mudou.
+
+### (c) Cuidados de implementação
+- **Dinheiro nunca passa por ponto flutuante.** O único `double` do módulo é o
+  percentual exibido nas categorias (e as barras usam aritmética inteira).
+- **Alinhamento com acentos:** a largura de um texto é medida em pontos de código UTF-8
+  (bytes de continuação não contam), então "Patrimônio líquido" alinha com "Moradia".
+- **CSV correto:** campos com `;`, aspas ou quebra de linha são colocados entre aspas e
+  as aspas internas são dobradas.
+- **Entradas inválidas** (conta inexistente, data impossível, período invertido, tipo de
+  conta errado, relatório mensal de mais de 100 anos) devolvem uma mensagem de erro; nada
+  trava e nada é alterado, pois os relatórios são somente leitura.
+- **Exportação:** depois de mostrar o relatório, o programa oferece salvá-lo em CSV e
+  pede confirmação antes de sobrescrever um arquivo existente.
+
+### (d) Custos
+`n` = contas, `m` = lançamentos até a data final, `p` = partidas por lançamento,
+`d` = profundidade das contas, `k` = meses do período, `c` = categorias.
+
+| Relatório | Custo |
+|---|---|
+| Balancete | O(n·d + m·p·log n): montar e somar as linhas, mais uma busca binária por partida |
+| Extrato | O(m·p): uma comparação de código por partida; para ao passar da data final |
+| Fluxo de caixa | O(m·p + k) |
+| Categorias | O(m·p·c + c·log c) (c costuma ser pequeno) |
+| Patrimônio | O(m·p·d·f + k): uma busca de conta por partida (f = irmãos por nível) |
+| Cada exportação CSV | o mesmo custo do relatório (é gerado de novo, sem cache) |
+
+*Limitação conhecida:* nada é guardado em cache; cada relatório relê o razão. Para o
+volume do projeto (milhares de lançamentos) isso é instantâneo; um cache de saldos por
+mês seria a evolução natural para volumes muito maiores.
+
+### (e) Massa de dados para a demonstração
+`make demo` compila e roda `tools/gerar_demo.c`, um programa em C (só biblioteca padrão)
+que usa a **própria API do sistema** para montar seis meses de vida financeira e gravar
+`demo.dat`: 38 contas, cerca de 214 lançamentos entre 31/05 e 30/11/2026, cartão de
+crédito com fatura paga todo mês, financiamento, poupança com rendimento, freelas,
+lançamentos retroativos ("nota esquecida no bolso"), atributos (conciliado, importado,
+revisão) e 9 agendamentos para dezembro a fevereiro. É **determinístico** (semente fixa):
+toda execução gera exatamente os mesmos dados, e o balancete gerado fecha.
+Como os dados passam pelas mesmas validações do uso normal, eles também testam o sistema.
+
+### (f) Como os relatórios são testados
+- **Testes unitários** com um cenário pequeno de resultado calculado à mão (cada número
+  esperado, em CSV, foi conferido manualmente) e com casos de erro.
+- **Teste de ponta a ponta** (`make e2e`) sobre a massa de dados, que **cruza relatórios
+  entre si**: o balancete fecha no período todo e em cada mês; o saldo final do extrato
+  é igual ao saldo mostrado pelo menu; o saldo final do fluxo de caixa é igual ao do
+  balancete; a soma das categorias é igual ao saldo de "Despesa" no balancete; e o
+  patrimônio final é igual a ativos - passivos. Se um relatório estivesse errado, ele
+  discordaria dos outros.
+
 ## Verificação
-`make test` (testes unitários, incluindo volume de 10.000 lançamentos, truncamento
-em todos os tamanhos e alteração de cada byte do arquivo), `make e2e` (testa o
-executável de verdade: salvar ao sair, recarregar, arquivo truncado/alterado/alheio,
-confirmação para sobrescrever, `-n`), `make asan` e `make valgrind`. As sessões
-gravadas rodam com `-n` para não criar arquivos de dados.
+`make test` (unitários, ~10.400 verificações), `make e2e` (persistência e relatórios,
+sobre a massa de dados), `make asan` e `make valgrind` (memória). As sessões gravadas em
+`tests/sessao_fase*.txt` rodam com `-n` para não criar arquivos de dados.
