@@ -56,4 +56,10 @@ bool relatorio_fluxo_caixa(const Sistema *s, const char *conta, Data ini, Data f
 bool relatorio_categorias(const Sistema *s, const char *raiz, Data ini, Data fim, FormatoRelatorio fmt,
                           FILE *out, char *erro, size_t n);
 
+/* Evolução do patrimônio líquido mês a mês: patrimônio = ativos - passivos ao final de
+ * cada mês, com a variação em relação ao mês anterior, o resultado do mês (receitas -
+ * despesas) e um gráfico de barras em ASCII. Começa pelo patrimônio anterior a `ini`. */
+bool relatorio_patrimonio(const Sistema *s, Data ini, Data fim, FormatoRelatorio fmt, FILE *out, char *erro,
+                          size_t n);
+
 #endif

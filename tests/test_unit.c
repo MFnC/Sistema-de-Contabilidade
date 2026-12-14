@@ -1437,6 +1437,78 @@ static void teste_categorias(void) {
     sistema_destruir(s);
 }
 
+static void teste_patrimonio(void) {
+    Sistema *s = sistema_relatorios();
+    Data ini, fim;
+    char erro[200];
+    FILE *f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    data_ler("31/03/2026", &fim);
+
+    CHECK(relatorio_patrimonio(s, ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strcmp(saida_rel,
+                 "mes;ativos;passivos;patrimonio;variacao;resultado\n"
+                 "inicio;;;0,00;;\n"
+                 "2026-01;4200,00;400,00;3800,00;3800,00;2600,00\n"
+                 "2026-02;6050,00;400,00;5650,00;1850,00;1850,00\n"
+                 "2026-03;5650,00;300,00;5350,00;-300,00;-300,00\n"
+                 "TOTAL;;;5350,00;5350,00;4150,00\n") == 0);
+    fclose(f);
+
+    /* começando em fevereiro: o patrimônio inicial é o do fim de janeiro (3.800) */
+    f = tmpfile();
+    data_ler("01/02/2026", &ini);
+    CHECK(relatorio_patrimonio(s, ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "inicio;;;3800,00;;\n2026-02;6050,00;400,00;5650,00;1850,00;1850,00\n") != NULL);
+    CHECK(strstr(saida_rel, "TOTAL;;;5350,00;1550,00;1550,00\n") != NULL);
+    fclose(f);
+
+    /* texto com barras: o maior patrimônio (fevereiro) ocupa 30 colunas */
+    f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    CHECK(relatorio_patrimonio(s, ini, fim, FORMATO_TEXTO, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "EVOLUÇÃO DO PATRIMÔNIO LÍQUIDO — 01/01/2026 a 31/03/2026") != NULL);
+    char barra30[64] = "   ";
+    memset(barra30 + 3, '#', 30);
+    strcpy(barra30 + 33, "\n");
+    CHECK(strstr(saida_rel, barra30) != NULL);
+    CHECK(strstr(saida_rel, "02/2026") != NULL && strstr(saida_rel, "5.650,00") != NULL);
+    fclose(f);
+
+    /* período sem lançamentos: meses vazios repetem o patrimônio acumulado, variação zero */
+    f = tmpfile();
+    Data a = {2026, 6, 1}, b = {2026, 7, 31};
+    CHECK(relatorio_patrimonio(s, a, b, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "inicio;;;5350,00;;\n2026-06;5650,00;300,00;5350,00;0,00;0,00\n"
+                            "2026-07;5650,00;300,00;5350,00;0,00;0,00\n") != NULL);
+    fclose(f);
+
+    /* patrimônio negativo (passivos > ativos): mostra "(negativo)" em vez de barra */
+    Sistema *neg = sistema_criar();
+    sistema_criar_conta(neg, "1", "Ativo", CONTA_ATIVO);
+    sistema_criar_conta(neg, "2", "Passivo", CONTA_PASSIVO);
+    sistema_criar_conta(neg, "4", "Despesa", CONTA_DESPESA);
+    lanc2(neg, "10/01/2026", "Compra a prazo", "4", 100000, NULL, 0, "2", 100000);
+    f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    data_ler("31/01/2026", &fim);
+    CHECK(relatorio_patrimonio(neg, ini, fim, FORMATO_TEXTO, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "(negativo)") != NULL && strstr(saida_rel, "-1.000,00") != NULL);
+    fclose(f);
+    sistema_destruir(neg);
+
+    /* erros */
+    CHECK(!relatorio_patrimonio(s, fim, ini, FORMATO_TEXTO, stdout, erro, sizeof erro));
+    Data longe_ini = {1900, 1, 1}, longe_fim = {2200, 12, 31};
+    CHECK(!relatorio_patrimonio(s, longe_ini, longe_fim, FORMATO_TEXTO, stdout, erro, sizeof erro));
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -1478,6 +1550,7 @@ int main(void) {
     teste_extrato_periodo();
     teste_fluxo_caixa();
     teste_categorias();
+    teste_patrimonio();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();

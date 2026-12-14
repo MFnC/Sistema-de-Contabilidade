@@ -812,3 +812,176 @@ bool relatorio_categorias(const Sistema *s, const char *raiz, Data ini, Data fim
     free(C.v);
     return true;
 }
+
+/* ====================================================================== */
+/* Evolução do patrimônio líquido                                         */
+/* ====================================================================== */
+
+typedef struct {
+    const Sistema *s;
+    Data ini, fim;
+    int chave_ini;
+    int meses;
+    int cursor;              /* próximo mês cujo fechamento ainda não foi gravado */
+    Dinheiro ativos, passivos;
+    bool pat_ini_fixado;     /* o patrimônio anterior ao período já foi congelado? */
+    Dinheiro pat_ini;
+    Dinheiro *snap_ativos, *snap_passivos, *resultado;
+} CtxPatrimonio;
+
+static void fechar_meses_ate(CtxPatrimonio *c, int ate_exclusivo) {
+    while (c->cursor < ate_exclusivo && c->cursor < c->meses) {
+        c->snap_ativos[c->cursor] = c->ativos;
+        c->snap_passivos[c->cursor] = c->passivos;
+        c->cursor++;
+    }
+}
+
+static bool visita_patrimonio(const Lancamento *l, void *ctx) {
+    CtxPatrimonio *c = ctx;
+    if (data_comparar(l->data, c->fim) > 0) return false;
+    bool no_periodo = data_comparar(l->data, c->ini) >= 0;
+    int m = 0;
+    if (no_periodo) {
+        if (!c->pat_ini_fixado) { /* tudo o que veio antes já foi somado: este é o patrimônio inicial */
+            c->pat_ini = c->ativos - c->passivos;
+            c->pat_ini_fixado = true;
+        }
+        m = chave_mes(l->data) - c->chave_ini;
+        fechar_meses_ate(c, m); /* meses anteriores a este fecham com o saldo atual */
+    }
+    for (size_t i = 0; i < l->n_partidas; i++) {
+        const Partida *p = &l->partidas[i];
+        InfoConta info;
+        if (!plano_obter(sistema_plano(c->s), p->conta, &info)) continue;
+        Dinheiro deb = (p->natureza == NATUREZA_DEBITO) ? p->valor : 0;
+        Dinheiro cred = (p->natureza == NATUREZA_CREDITO) ? p->valor : 0;
+        switch (info.tipo) {
+        case CONTA_ATIVO: c->ativos += deb - cred; break;
+        case CONTA_PASSIVO: c->passivos += cred - deb; break;
+        case CONTA_RECEITA:
+            if (no_periodo) c->resultado[m] += cred - deb;
+            break;
+        case CONTA_DESPESA:
+            if (no_periodo) c->resultado[m] -= deb - cred;
+            break;
+        case CONTA_PATRIMONIO: break;
+        }
+    }
+    return true;
+}
+
+bool relatorio_patrimonio(const Sistema *s, Data ini, Data fim, FormatoRelatorio fmt, FILE *out, char *erro,
+                          size_t n) {
+    if (!periodo_valido(ini, fim, erro, n)) return false;
+    int meses = meses_do_periodo(ini, fim, erro, n);
+    if (meses == 0) return false;
+
+    CtxPatrimonio c;
+    memset(&c, 0, sizeof c);
+    c.s = s;
+    c.ini = ini;
+    c.fim = fim;
+    c.chave_ini = chave_mes(ini);
+    c.meses = meses;
+    c.snap_ativos = calloc((size_t)meses, sizeof(Dinheiro));
+    c.snap_passivos = calloc((size_t)meses, sizeof(Dinheiro));
+    c.resultado = calloc((size_t)meses, sizeof(Dinheiro));
+    if (c.snap_ativos == NULL || c.snap_passivos == NULL || c.resultado == NULL) {
+        free(c.snap_ativos);
+        free(c.snap_passivos);
+        free(c.resultado);
+        msg_erro(erro, n, "memória insuficiente");
+        return false;
+    }
+
+    /* Uma única passada cronológica: lançamentos anteriores a `ini` só formam o patrimônio
+     * inicial; os do período alimentam o fechamento de cada mês. */
+    razao_percorrer(sistema_razao(s), visita_patrimonio, &c);
+    if (!c.pat_ini_fixado) c.pat_ini = c.ativos - c.passivos; /* nenhum lançamento no período */
+    fechar_meses_ate(&c, meses);
+    Dinheiro pat_ini = c.pat_ini;
+
+    char sini[16], sfim[16], mes[16];
+    data_formatar(ini, sini, sizeof sini);
+    data_formatar(fim, sfim, sizeof sfim);
+    Dinheiro maior = 0, resultado_total = 0, anterior = pat_ini;
+    for (int m = 0; m < meses; m++) {
+        Dinheiro pat = c.snap_ativos[m] - c.snap_passivos[m];
+        if (pat > maior) maior = pat;
+        resultado_total += c.resultado[m];
+    }
+
+    if (fmt == FORMATO_CSV) {
+        fputs("mes;ativos;passivos;patrimonio;variacao;resultado\ninicio;;;", out);
+        csv_num(out, pat_ini);
+        fputs(";;\n", out);
+    } else {
+        fprintf(out, "EVOLUÇÃO DO PATRIMÔNIO LÍQUIDO — %s a %s\n", sini, sfim);
+        fputs("Patrimônio = ativos − passivos ao final de cada mês. Resultado = receitas − despesas do mês.\n\n", out);
+        fprintf(out, "%-9s%14s%14s%15s%14s%14s   %s\n", "Mês", "Ativos", "Passivos", "Patrimônio", "Variação",
+                "Resultado", "Gráfico");
+        linha_tracos(out, 9 + 14 + 14 + 15 + 14 + 14 + 3 + 30);
+        campo(out, "Início", 9);
+        fprintf(out, "%28s", "");
+        num(out, pat_ini, 15);
+        fputc('\n', out);
+    }
+    Dinheiro pat = pat_ini;
+    for (int m = 0; m < meses; m++) {
+        pat = c.snap_ativos[m] - c.snap_passivos[m];
+        Dinheiro variacao = pat - anterior;
+        anterior = pat;
+        mes_texto(c.chave_ini + m, fmt, mes, sizeof mes);
+        if (fmt == FORMATO_CSV) {
+            fprintf(out, "%s;", mes);
+            csv_num(out, c.snap_ativos[m]);
+            fputc(';', out);
+            csv_num(out, c.snap_passivos[m]);
+            fputc(';', out);
+            csv_num(out, pat);
+            fputc(';', out);
+            csv_num(out, variacao);
+            fputc(';', out);
+            csv_num(out, c.resultado[m]);
+            fputc('\n', out);
+        } else {
+            campo(out, mes, 9);
+            num(out, c.snap_ativos[m], 14);
+            num(out, c.snap_passivos[m], 14);
+            num(out, pat, 15);
+            num(out, variacao, 14);
+            num(out, c.resultado[m], 14);
+            fputs("   ", out);
+            if (pat < 0) {
+                fputs("(negativo)", out);
+            } else if (maior > 0) {
+                int barra = (int)(pat * 30 / maior);
+                if (barra < 1 && pat > 0) barra = 1;
+                for (int k = 0; k < barra; k++) fputc('#', out);
+            }
+            fputc('\n', out);
+        }
+    }
+    if (fmt == FORMATO_CSV) {
+        fputs("TOTAL;;;", out);
+        csv_num(out, pat);
+        fputc(';', out);
+        csv_num(out, pat - pat_ini);
+        fputc(';', out);
+        csv_num(out, resultado_total);
+        fputc('\n', out);
+    } else {
+        linha_tracos(out, 9 + 14 + 14 + 15 + 14 + 14 + 3 + 30);
+        campo(out, "TOTAL", 9);
+        fprintf(out, "%28s", "");
+        num(out, pat, 15);
+        num(out, pat - pat_ini, 14);
+        num(out, resultado_total, 14);
+        fputc('\n', out);
+    }
+    free(c.snap_ativos);
+    free(c.snap_passivos);
+    free(c.resultado);
+    return true;
+}
