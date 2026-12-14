@@ -41,5 +41,10 @@ asan: | build
 e2e: $(BIN)
 	bash tests/e2e_persistencia.sh
 
-.PHONY: all clean test valgrind asan e2e
+# Gera demo.dat: seis meses de dados realistas para a demonstração (./contabil demo.dat)
+demo: $(filter-out build/main.o,$(OBJ)) tools/gerar_demo.c | build
+	$(CC) $(CFLAGS) -Isrc -o build/gerar_demo tools/gerar_demo.c $(filter-out build/main.o,$(OBJ))
+	./build/gerar_demo demo.dat
+
+.PHONY: all clean test valgrind asan e2e demo
 -include $(OBJ:.o=.d)
