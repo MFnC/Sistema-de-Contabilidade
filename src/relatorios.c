@@ -706,13 +706,12 @@ static int comparar_categorias(const void *a, const void *b) {
     return codigo_comparar(x->codigo, y->codigo);
 }
 
-static void percentual_texto(Dinheiro valor, Dinheiro total, FormatoRelatorio fmt, char *buf, size_t n) {
-    double pct = total != 0 ? 100.0 * (double)valor / (double)total : 0.0; /* só para exibição */
+/* Percentual só para exibição (dinheiro nunca passa por ponto flutuante); vírgula decimal. */
+static void percentual_texto(Dinheiro valor, Dinheiro total, char *buf, size_t n) {
+    double pct = total != 0 ? 100.0 * (double)valor / (double)total : 0.0;
     snprintf(buf, n, "%.1f", pct);
-    if (fmt == FORMATO_CSV) {
-        for (char *p = buf; *p; p++)
-            if (*p == '.') *p = ',';
-    }
+    for (char *p = buf; *p; p++)
+        if (*p == '.') *p = ',';
 }
 
 bool relatorio_categorias(const Sistema *s, const char *raiz, Data ini, Data fim, FormatoRelatorio fmt,
@@ -769,7 +768,7 @@ bool relatorio_categorias(const Sistema *s, const char *raiz, Data ini, Data fim
     if (fmt == FORMATO_CSV) {
         fputs("categoria_codigo;categoria;valor;percentual\n", out);
         for (size_t i = 0; i < C.n; i++) {
-            percentual_texto(C.v[i].valor, total, fmt, pct, sizeof pct);
+            percentual_texto(C.v[i].valor, total, pct, sizeof pct);
             csv_texto(out, C.v[i].codigo);
             fputc(';', out);
             csv_texto(out, C.v[i].nome);
@@ -791,7 +790,7 @@ bool relatorio_categorias(const Sistema *s, const char *raiz, Data ini, Data fim
             for (size_t i = 0; i < C.n; i++) {
                 char rot[COD_MAX + NOME_MAX + 40];
                 snprintf(rot, sizeof rot, "%s %s", C.v[i].codigo, C.v[i].nome);
-                percentual_texto(C.v[i].valor, total, fmt, pct, sizeof pct);
+                percentual_texto(C.v[i].valor, total, pct, sizeof pct);
                 campo(out, rot, 34);
                 num(out, C.v[i].valor, 14);
                 fprintf(out, "%7s%%   ", pct);
@@ -806,7 +805,7 @@ bool relatorio_categorias(const Sistema *s, const char *raiz, Data ini, Data fim
             linha_tracos(out, 34 + 14 + 8 + 3 + LARGURA_BARRA);
             campo(out, "TOTAL", 34);
             num(out, total, 14);
-            fprintf(out, "%7s%%\n", total != 0 ? "100.0" : "0.0");
+            fprintf(out, "%7s%%\n", total != 0 ? "100,0" : "0,0");
         }
     }
     free(C.v);

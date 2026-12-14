@@ -506,7 +506,7 @@ static void acao_importar(Sistema *s) {
 
 /* ---------- relatórios ---------- */
 
-typedef enum { REL_BALANCETE, REL_EXTRATO } TipoRelatorio;
+typedef enum { REL_BALANCETE, REL_EXTRATO, REL_FLUXO, REL_CATEGORIAS, REL_PATRIMONIO } TipoRelatorio;
 
 typedef struct {
     TipoRelatorio tipo;
@@ -519,6 +519,9 @@ static bool executar_relatorio(const Sistema *s, const PedidoRelatorio *p, Forma
     switch (p->tipo) {
     case REL_BALANCETE: return relatorio_balancete(s, p->ini, p->fim, fmt, out, NULL, erro, n);
     case REL_EXTRATO: return relatorio_extrato(s, p->conta, p->ini, p->fim, fmt, out, erro, n);
+    case REL_FLUXO: return relatorio_fluxo_caixa(s, p->conta, p->ini, p->fim, fmt, out, erro, n);
+    case REL_CATEGORIAS: return relatorio_categorias(s, p->conta, p->ini, p->fim, fmt, out, erro, n);
+    case REL_PATRIMONIO: return relatorio_patrimonio(s, p->ini, p->fim, fmt, out, erro, n);
     }
     return false;
 }
@@ -605,6 +608,42 @@ static void acao_rel_extrato(Sistema *s) {
     mostrar_e_exportar(s, &p);
 }
 
+/* Pede um código de conta existente; devolve o código normalizado em `destino`. */
+static bool ler_conta_relatorio(const Sistema *s, const char *prompt, char *destino, size_t n) {
+    char cod[LINHA_MAX];
+    InfoConta info;
+    if (!ler_linha(prompt, cod, sizeof cod)) return false;
+    if (!plano_obter(sistema_plano(s), cod, &info)) {
+        puts("Conta inexistente.");
+        return false;
+    }
+    snprintf(destino, n, "%s", info.codigo);
+    return true;
+}
+
+static void acao_rel_fluxo(Sistema *s) {
+    PedidoRelatorio p = {REL_FLUXO, "", {0, 0, 0}, {0, 0, 0}};
+    if (!ler_conta_relatorio(s, "Conta de ativo (ex.: 1.1 para os bancos, ou 1 para tudo): ", p.conta, sizeof p.conta))
+        return;
+    if (!ler_periodo(s, &p.ini, &p.fim)) return;
+    mostrar_e_exportar(s, &p);
+}
+
+static void acao_rel_categorias(Sistema *s) {
+    PedidoRelatorio p = {REL_CATEGORIAS, "", {0, 0, 0}, {0, 0, 0}};
+    if (!ler_conta_relatorio(s, "Conta de despesa ou receita (ex.: 4 para despesas, 3 para receitas): ", p.conta,
+                             sizeof p.conta))
+        return;
+    if (!ler_periodo(s, &p.ini, &p.fim)) return;
+    mostrar_e_exportar(s, &p);
+}
+
+static void acao_rel_patrimonio(Sistema *s) {
+    PedidoRelatorio p = {REL_PATRIMONIO, "", {0, 0, 0}, {0, 0, 0}};
+    if (!ler_periodo(s, &p.ini, &p.fim)) return;
+    mostrar_e_exportar(s, &p);
+}
+
 typedef struct {
     const char *tecla;
     const char *rotulo;
@@ -614,6 +653,9 @@ typedef struct {
 static const ItemSubmenu MENU_REL[] = {
     {"1", "Balancete de verificação", acao_rel_balancete},
     {"2", "Extrato de conta por período (com saldo acumulado)", acao_rel_extrato},
+    {"3", "Fluxo de caixa mês a mês", acao_rel_fluxo},
+    {"4", "Despesas (ou receitas) por categoria, com gráfico de barras", acao_rel_categorias},
+    {"5", "Evolução do patrimônio líquido", acao_rel_patrimonio},
     {"0", "Voltar", NULL},
 };
 
@@ -732,7 +774,7 @@ static const ItemMenu MENU[] = {
     {"17", "Salvar dados agora", acao_salvar},
     {"18", "Recarregar dados do arquivo", acao_carregar},
     {"19", "Importar extrato bancário (CSV)", acao_importar},
-    {"20", "Relatórios (balancete, extrato por período, ...)", acao_relatorios},
+    {"20", "Relatórios (balancete, extrato, fluxo de caixa, categorias, patrimônio)", acao_relatorios},
     {"0", "Sair", NULL},
 };
 

@@ -1413,7 +1413,7 @@ static void teste_categorias(void) {
     memset(barra34 + 3, '#', 34);
     strcpy(barra34 + 37, "\n");
     CHECK(strstr(saida_rel, barra34) != NULL); /* 850/1000*40 = 34 caracteres */
-    CHECK(strstr(saida_rel, " 54.1%") != NULL && strstr(saida_rel, "TOTAL") != NULL);
+    CHECK(strstr(saida_rel, " 54,1%") != NULL && strstr(saida_rel, "TOTAL") != NULL);
     fclose(f);
 
     /* movimento lançado direto na raiz vira uma categoria própria */
