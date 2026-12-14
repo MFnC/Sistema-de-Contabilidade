@@ -8,6 +8,7 @@
 #include "extrato.h"
 #include "importacao.h"
 #include "persistencia.h"
+#include "relatorios.h"
 
 /* Estado da persistência, definido por ui_executar. */
 static const char *g_arquivo = NULL; /* NULL: persistência desativada */
@@ -503,6 +504,139 @@ static void acao_importar(Sistema *s) {
     if (r.importadas > 0) puts("Dica: opção 16 com o filtro \"+imp -conc\" lista os importados ainda não conciliados.");
 }
 
+/* ---------- relatórios ---------- */
+
+typedef enum { REL_BALANCETE, REL_EXTRATO } TipoRelatorio;
+
+typedef struct {
+    TipoRelatorio tipo;
+    char conta[COD_MAX];
+    Data ini, fim;
+} PedidoRelatorio;
+
+static bool executar_relatorio(const Sistema *s, const PedidoRelatorio *p, FormatoRelatorio fmt, FILE *out,
+                               char *erro, size_t n) {
+    switch (p->tipo) {
+    case REL_BALANCETE: return relatorio_balancete(s, p->ini, p->fim, fmt, out, NULL, erro, n);
+    case REL_EXTRATO: return relatorio_extrato(s, p->conta, p->ini, p->fim, fmt, out, erro, n);
+    }
+    return false;
+}
+
+/* Mostra o relatório na tela e oferece exportá-lo em CSV. */
+static void mostrar_e_exportar(Sistema *s, const PedidoRelatorio *p) {
+    char erro[160], caminho[LINHA_MAX];
+
+    puts("");
+    if (!executar_relatorio(s, p, FORMATO_TEXTO, stdout, erro, sizeof erro)) {
+        printf("Não foi possível gerar o relatório: %s.\n", erro);
+        return;
+    }
+    if (!ler_linha("\nExportar para CSV? Caminho do arquivo (vazio = não): ", caminho, sizeof caminho) ||
+        caminho[0] == '\0')
+        return;
+    FILE *existe = fopen(caminho, "r");
+    if (existe != NULL) {
+        fclose(existe);
+        if (!confirmar("O arquivo já existe e será substituído. Continuar?")) {
+            puts("Exportação cancelada.");
+            return;
+        }
+    }
+    FILE *f = fopen(caminho, "w");
+    if (f == NULL) {
+        printf("Não foi possível criar '%s'.\n", caminho);
+        return;
+    }
+    bool ok = executar_relatorio(s, p, FORMATO_CSV, f, erro, sizeof erro);
+    if (fclose(f) != 0) ok = false;
+    if (ok) printf("Relatório exportado para '%s'.\n", caminho);
+    else printf("Falha ao exportar: %s.\n", erro);
+}
+
+/* Pede o período; vazio = do primeiro ao último lançamento. */
+static bool ler_periodo(const Sistema *s, Data *ini, Data *fim) {
+    Data primeira, ultima;
+    char linha[LINHA_MAX], a[16], b[16];
+
+    if (!relatorio_limites(s, &primeira, &ultima)) {
+        puts("Não há lançamentos registrados.");
+        return false;
+    }
+    data_formatar(primeira, a, sizeof a);
+    data_formatar(ultima, b, sizeof b);
+    printf("Período (vazio = do primeiro ao último lançamento: %s a %s)\n", a, b);
+    if (!ler_linha("  Data inicial (dd/mm/aaaa): ", linha, sizeof linha)) return false;
+    if (linha[0] == '\0') *ini = primeira;
+    else if (!data_ler(linha, ini)) {
+        puts("Data inválida.");
+        return false;
+    }
+    if (!ler_linha("  Data final   (dd/mm/aaaa): ", linha, sizeof linha)) return false;
+    if (linha[0] == '\0') *fim = ultima;
+    else if (!data_ler(linha, fim)) {
+        puts("Data inválida.");
+        return false;
+    }
+    if (data_comparar(*ini, *fim) > 0) {
+        puts("A data inicial é posterior à data final.");
+        return false;
+    }
+    return true;
+}
+
+static void acao_rel_balancete(Sistema *s) {
+    PedidoRelatorio p = {REL_BALANCETE, "", {0, 0, 0}, {0, 0, 0}};
+    if (!ler_periodo(s, &p.ini, &p.fim)) return;
+    mostrar_e_exportar(s, &p);
+}
+
+static void acao_rel_extrato(Sistema *s) {
+    PedidoRelatorio p = {REL_EXTRATO, "", {0, 0, 0}, {0, 0, 0}};
+    char cod[LINHA_MAX];
+    InfoConta info;
+    if (!ler_linha("Código da conta: ", cod, sizeof cod)) return;
+    if (!plano_obter(sistema_plano(s), cod, &info)) {
+        puts("Conta inexistente.");
+        return;
+    }
+    snprintf(p.conta, sizeof p.conta, "%s", info.codigo);
+    if (!ler_periodo(s, &p.ini, &p.fim)) return;
+    mostrar_e_exportar(s, &p);
+}
+
+typedef struct {
+    const char *tecla;
+    const char *rotulo;
+    void (*acao)(Sistema *);
+} ItemSubmenu;
+
+static const ItemSubmenu MENU_REL[] = {
+    {"1", "Balancete de verificação", acao_rel_balancete},
+    {"2", "Extrato de conta por período (com saldo acumulado)", acao_rel_extrato},
+    {"0", "Voltar", NULL},
+};
+
+#define N_MENU_REL (sizeof MENU_REL / sizeof MENU_REL[0])
+
+static void acao_relatorios(Sistema *s) {
+    char opcao[LINHA_MAX];
+    for (;;) {
+        puts("\n--- Relatórios ---");
+        for (size_t i = 0; i < N_MENU_REL; i++) printf("%s) %s\n", MENU_REL[i].tecla, MENU_REL[i].rotulo);
+        if (!ler_linha("relatórios> ", opcao, sizeof opcao) || strcmp(opcao, "0") == 0) return;
+        bool achou = false;
+        for (size_t i = 0; i < N_MENU_REL; i++) {
+            if (MENU_REL[i].acao != NULL && strcmp(opcao, MENU_REL[i].tecla) == 0) {
+                MENU_REL[i].acao(s);
+                achou = true;
+                break;
+            }
+        }
+        if (!achou) puts("Opção inválida.");
+    }
+}
+
 /* ---------- persistência ---------- */
 
 static void resumo_dados(const Sistema *s) {
@@ -598,6 +732,7 @@ static const ItemMenu MENU[] = {
     {"17", "Salvar dados agora", acao_salvar},
     {"18", "Recarregar dados do arquivo", acao_carregar},
     {"19", "Importar extrato bancário (CSV)", acao_importar},
+    {"20", "Relatórios (balancete, extrato por período, ...)", acao_relatorios},
     {"0", "Sair", NULL},
 };
 
