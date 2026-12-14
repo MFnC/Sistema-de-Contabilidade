@@ -626,3 +626,189 @@ bool relatorio_fluxo_caixa(const Sistema *s, const char *conta, Data ini, Data f
     free(c.saidas);
     return true;
 }
+
+/* ====================================================================== */
+/* Despesas (ou receitas) por categoria, com gráfico de barras ASCII      */
+/* ====================================================================== */
+
+#define LARGURA_BARRA 40
+
+typedef struct {
+    char codigo[COD_MAX];
+    char nome[NOME_MAX + 32];
+    Dinheiro valor;
+} Categoria;
+
+typedef struct {
+    const char *raiz;
+    int nivel_filho;
+    Categoria *v;
+    size_t n, cap;
+    bool sem_memoria;
+} Categorias;
+
+static bool categorias_adicionar(Categorias *C, const char *codigo, const char *nome) {
+    if (C->n == C->cap) {
+        size_t nova = C->cap ? C->cap * 2 : 16;
+        Categoria *novo = realloc(C->v, nova * sizeof(Categoria));
+        if (novo == NULL) return false;
+        C->v = novo;
+        C->cap = nova;
+    }
+    Categoria *x = &C->v[C->n++];
+    memset(x, 0, sizeof *x);
+    snprintf(x->codigo, sizeof x->codigo, "%s", codigo);
+    snprintf(x->nome, sizeof x->nome, "%s", nome);
+    return true;
+}
+
+static void coleta_categoria(const InfoConta *c, int nivel, Dinheiro saldo, void *ctx) {
+    (void)saldo;
+    Categorias *C = ctx;
+    if (C->sem_memoria || nivel != C->nivel_filho || !codigo_descendente(c->codigo, C->raiz)) return;
+    if (!categorias_adicionar(C, c->codigo, c->nome)) C->sem_memoria = true;
+}
+
+typedef struct {
+    Categorias *C;
+    const char *raiz;
+    bool devedora;
+    Data ini, fim;
+    Dinheiro direto;
+} CtxCategorias;
+
+static bool visita_categorias(const Lancamento *l, void *ctx) {
+    CtxCategorias *c = ctx;
+    if (data_comparar(l->data, c->fim) > 0) return false;
+    if (data_comparar(l->data, c->ini) < 0) return true;
+    for (size_t i = 0; i < l->n_partidas; i++) {
+        const Partida *p = &l->partidas[i];
+        bool aumenta = c->devedora ? (p->natureza == NATUREZA_DEBITO) : (p->natureza == NATUREZA_CREDITO);
+        Dinheiro v = aumenta ? p->valor : -p->valor;
+        if (strcmp(p->conta, c->raiz) == 0) {
+            c->direto += v;
+            continue;
+        }
+        if (!codigo_descendente(p->conta, c->raiz)) continue;
+        for (size_t k = 0; k < c->C->n; k++) {
+            if (toca_conta(p->conta, c->C->v[k].codigo)) {
+                c->C->v[k].valor += v;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+static int comparar_categorias(const void *a, const void *b) {
+    const Categoria *x = a, *y = b;
+    if (x->valor != y->valor) return x->valor < y->valor ? 1 : -1; /* decrescente */
+    return codigo_comparar(x->codigo, y->codigo);
+}
+
+static void percentual_texto(Dinheiro valor, Dinheiro total, FormatoRelatorio fmt, char *buf, size_t n) {
+    double pct = total != 0 ? 100.0 * (double)valor / (double)total : 0.0; /* só para exibição */
+    snprintf(buf, n, "%.1f", pct);
+    if (fmt == FORMATO_CSV) {
+        for (char *p = buf; *p; p++)
+            if (*p == '.') *p = ',';
+    }
+}
+
+bool relatorio_categorias(const Sistema *s, const char *raiz, Data ini, Data fim, FormatoRelatorio fmt,
+                          FILE *out, char *erro, size_t n) {
+    InfoConta info;
+    if (!periodo_valido(ini, fim, erro, n)) return false;
+    if (!plano_obter(sistema_plano(s), raiz, &info)) {
+        msg_erro(erro, n, "conta inexistente");
+        return false;
+    }
+    if (info.tipo != CONTA_DESPESA && info.tipo != CONTA_RECEITA) {
+        msg_erro(erro, n, "escolha uma conta de despesa ou de receita (ex.: 4 Despesa)");
+        return false;
+    }
+    Categorias C = {info.codigo, codigo_nivel(info.codigo) + 1, NULL, 0, 0, false};
+    plano_percorrer(sistema_plano(s), coleta_categoria, &C);
+    if (C.sem_memoria) {
+        free(C.v);
+        msg_erro(erro, n, "memória insuficiente");
+        return false;
+    }
+    CtxCategorias c = {&C, info.codigo, info.tipo == CONTA_DESPESA, ini, fim, 0};
+    razao_percorrer(sistema_razao(s), visita_categorias, &c);
+    if (c.direto != 0) {
+        char nome[NOME_MAX + 32];
+        snprintf(nome, sizeof nome, "(lançado direto em %s)", info.codigo);
+        if (!categorias_adicionar(&C, info.codigo, nome)) {
+            free(C.v);
+            msg_erro(erro, n, "memória insuficiente");
+            return false;
+        }
+        C.v[C.n - 1].valor = c.direto;
+    }
+
+    /* descarta categorias sem movimento e ordena da maior para a menor */
+    size_t m = 0;
+    Dinheiro total = 0, maior = 0;
+    for (size_t i = 0; i < C.n; i++) {
+        if (C.v[i].valor == 0) continue;
+        C.v[m++] = C.v[i];
+    }
+    C.n = m;
+    qsort(C.v, C.n, sizeof(Categoria), comparar_categorias);
+    for (size_t i = 0; i < C.n; i++) {
+        total += C.v[i].valor;
+        if (C.v[i].valor > maior) maior = C.v[i].valor;
+    }
+
+    char sini[16], sfim[16], pct[16];
+    data_formatar(ini, sini, sizeof sini);
+    data_formatar(fim, sfim, sizeof sfim);
+    const char *rotulo = info.tipo == CONTA_DESPESA ? "DESPESAS" : "RECEITAS";
+
+    if (fmt == FORMATO_CSV) {
+        fputs("categoria_codigo;categoria;valor;percentual\n", out);
+        for (size_t i = 0; i < C.n; i++) {
+            percentual_texto(C.v[i].valor, total, fmt, pct, sizeof pct);
+            csv_texto(out, C.v[i].codigo);
+            fputc(';', out);
+            csv_texto(out, C.v[i].nome);
+            fputc(';', out);
+            csv_num(out, C.v[i].valor);
+            fprintf(out, ";%s\n", pct);
+        }
+        fputs("TOTAL;;", out);
+        csv_num(out, total);
+        fputs(total != 0 ? ";100,0\n" : ";0,0\n", out);
+    } else {
+        fprintf(out, "%s POR CATEGORIA — %s %s — %s a %s\n\n", rotulo, info.codigo, info.nome, sini, sfim);
+        if (C.n == 0) {
+            fputs("(nenhum movimento no período)\n", out);
+        } else {
+            campo(out, "Categoria", 34);
+            fprintf(out, "%14s%8s   %s\n", "Valor", "%", "Gráfico");
+            linha_tracos(out, 34 + 14 + 8 + 3 + LARGURA_BARRA);
+            for (size_t i = 0; i < C.n; i++) {
+                char rot[COD_MAX + NOME_MAX + 40];
+                snprintf(rot, sizeof rot, "%s %s", C.v[i].codigo, C.v[i].nome);
+                percentual_texto(C.v[i].valor, total, fmt, pct, sizeof pct);
+                campo(out, rot, 34);
+                num(out, C.v[i].valor, 14);
+                fprintf(out, "%7s%%   ", pct);
+                int barra = 0;
+                if (maior > 0 && C.v[i].valor > 0) {
+                    barra = (int)(C.v[i].valor * LARGURA_BARRA / maior);
+                    if (barra < 1) barra = 1;
+                }
+                for (int k = 0; k < barra; k++) fputc('#', out);
+                fputc('\n', out);
+            }
+            linha_tracos(out, 34 + 14 + 8 + 3 + LARGURA_BARRA);
+            campo(out, "TOTAL", 34);
+            num(out, total, 14);
+            fprintf(out, "%7s%%\n", total != 0 ? "100.0" : "0.0");
+        }
+    }
+    free(C.v);
+    return true;
+}

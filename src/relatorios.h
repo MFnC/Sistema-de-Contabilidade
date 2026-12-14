@@ -48,4 +48,12 @@ bool relatorio_extrato(const Sistema *s, const char *conta, Data ini, Data fim, 
 bool relatorio_fluxo_caixa(const Sistema *s, const char *conta, Data ini, Data fim, FormatoRelatorio fmt,
                            FILE *out, char *erro, size_t n);
 
+/* Despesas (ou receitas) por categoria no período, com gráfico de barras em ASCII.
+ * `raiz` é uma conta de despesa ou receita; as categorias são suas subcontas diretas
+ * (cada uma soma toda a sua subárvore). Ordem decrescente de valor, com percentual
+ * sobre o total. Movimento lançado direto na própria raiz aparece como uma categoria
+ * à parte. */
+bool relatorio_categorias(const Sistema *s, const char *raiz, Data ini, Data fim, FormatoRelatorio fmt,
+                          FILE *out, char *erro, size_t n);
+
 #endif

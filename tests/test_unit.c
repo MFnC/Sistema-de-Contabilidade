@@ -1369,6 +1369,74 @@ static void teste_fluxo_caixa(void) {
     sistema_destruir(s);
 }
 
+static void teste_categorias(void) {
+    Sistema *s = sistema_relatorios();
+    Data ini, fim;
+    char erro[200];
+    FILE *f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    data_ler("31/03/2026", &fim);
+
+    /* Moradia (via subconta Aluguel) 1000 e Mercado 850, em ordem decrescente */
+    CHECK(relatorio_categorias(s, "4", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strcmp(saida_rel,
+                 "categoria_codigo;categoria;valor;percentual\n"
+                 "4.2;Moradia;1000,00;54,1\n"
+                 "4.1;Mercado;850,00;45,9\n"
+                 "TOTAL;;1850,00;100,0\n") == 0);
+    fclose(f);
+
+    /* só março: a categoria sem movimento some */
+    f = tmpfile();
+    data_ler("01/03/2026", &ini);
+    CHECK(relatorio_categorias(s, "4", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "4.1;Mercado;300,00;100,0\n") != NULL && strstr(saida_rel, "Moradia") == NULL);
+    fclose(f);
+
+    /* receitas também funcionam */
+    f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    CHECK(relatorio_categorias(s, "3", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "3.1;Salário;6000,00;100,0\n") != NULL);
+    fclose(f);
+
+    /* gráfico de barras: a maior categoria ocupa a largura toda (40 '#'); a outra, proporcional */
+    f = tmpfile();
+    CHECK(relatorio_categorias(s, "4", ini, fim, FORMATO_TEXTO, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "DESPESAS POR CATEGORIA — 4 Despesa — 01/01/2026 a 31/03/2026") != NULL);
+    CHECK(strstr(saida_rel, "   ########################################\n") != NULL);
+    char barra34[64] = "   ";
+    memset(barra34 + 3, '#', 34);
+    strcpy(barra34 + 37, "\n");
+    CHECK(strstr(saida_rel, barra34) != NULL); /* 850/1000*40 = 34 caracteres */
+    CHECK(strstr(saida_rel, " 54.1%") != NULL && strstr(saida_rel, "TOTAL") != NULL);
+    fclose(f);
+
+    /* movimento lançado direto na raiz vira uma categoria própria */
+    lanc2(s, "10/03/2026", "Diversos", "4", 5000, NULL, 0, "1.1", 5000);
+    f = tmpfile();
+    CHECK(relatorio_categorias(s, "4", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "4;(lançado direto em 4);50,00;") != NULL && strstr(saida_rel, "TOTAL;;1900,00;100,0") != NULL);
+    fclose(f);
+
+    /* sem movimento, conta de outro tipo, conta inexistente */
+    f = tmpfile();
+    Data a = {2030, 1, 1}, b = {2030, 1, 31};
+    CHECK(relatorio_categorias(s, "4", a, b, FORMATO_TEXTO, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "(nenhum movimento no período)") != NULL);
+    fclose(f);
+    CHECK(!relatorio_categorias(s, "1", ini, fim, FORMATO_TEXTO, stdout, erro, sizeof erro));
+    CHECK(strstr(erro, "despesa") != NULL);
+    CHECK(!relatorio_categorias(s, "8", ini, fim, FORMATO_TEXTO, stdout, erro, sizeof erro));
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -1409,6 +1477,7 @@ int main(void) {
     teste_balancete();
     teste_extrato_periodo();
     teste_fluxo_caixa();
+    teste_categorias();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();
