@@ -30,4 +30,13 @@ typedef struct {
 bool relatorio_balancete(const Sistema *s, Data ini, Data fim, FormatoRelatorio fmt, FILE *out,
                          ResumoBalancete *resumo, char *erro, size_t n);
 
+/* ---- Extrato de conta por período ---- */
+
+/* Lançamentos que movimentam `conta` (e suas subcontas) entre `ini` e `fim`, com o
+ * valor debitado/creditado e o SALDO ACUMULADO linha a linha. O saldo segue o sentido
+ * natural da conta (ativo/despesa: débitos aumentam; demais: créditos aumentam) e
+ * começa pelo saldo anterior a `ini`. */
+bool relatorio_extrato(const Sistema *s, const char *conta, Data ini, Data fim, FormatoRelatorio fmt,
+                       FILE *out, char *erro, size_t n);
+
 #endif

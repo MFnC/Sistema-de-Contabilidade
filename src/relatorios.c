@@ -325,3 +325,155 @@ bool relatorio_balancete(const Sistema *s, Data ini, Data fim, FormatoRelatorio 
     free(ag);
     return true;
 }
+
+/* ====================================================================== */
+/* Extrato de conta por período                                           */
+/* ====================================================================== */
+
+typedef struct {
+    const Sistema *s;
+    InfoConta conta;
+    bool devedora;
+    bool tem_subcontas;
+    Data ini, fim;
+    FormatoRelatorio fmt;
+    FILE *out;
+    Dinheiro saldo;
+    Dinheiro tot_d, tot_c;
+    size_t linhas;
+    bool cabecalho;
+} CtxExtrato;
+
+static void cab_extrato(CtxExtrato *c) {
+    char sini[16], sfim[16];
+    data_formatar(c->ini, sini, sizeof sini);
+    data_formatar(c->fim, sfim, sizeof sfim);
+    if (c->fmt == FORMATO_CSV) {
+        fputs("data;id;descricao;debito;credito;saldo\n;;Saldo anterior;;;", c->out);
+        csv_num(c->out, c->saldo);
+        fputc('\n', c->out);
+    } else {
+        fprintf(c->out, "EXTRATO — %s %s [%s]%s — %s a %s\n", c->conta.codigo, c->conta.nome,
+                tipo_nome(c->conta.tipo), c->tem_subcontas ? " (inclui subcontas)" : "", sini, sfim);
+        fputs("Saldo no sentido natural da conta, acumulado linha a linha.\n\n", c->out);
+        campo(c->out, "Data", 12);
+        campo(c->out, "Id", 7);
+        campo(c->out, "Descrição", 30);
+        fprintf(c->out, "%14s%14s%16s\n", "Débito", "Crédito", "Saldo");
+        linha_tracos(c->out, 12 + 7 + 30 + 14 + 14 + 16);
+        campo(c->out, "", 19);
+        campo(c->out, "Saldo anterior", 30);
+        fprintf(c->out, "%28s", "");
+        num(c->out, c->saldo, 16);
+        fputc('\n', c->out);
+    }
+    c->cabecalho = true;
+}
+
+static bool toca_conta(const char *codigo, const char *conta) {
+    return strcmp(codigo, conta) == 0 || codigo_descendente(codigo, conta);
+}
+
+static bool visita_extrato(const Lancamento *l, void *ctx) {
+    CtxExtrato *c = ctx;
+    if (data_comparar(l->data, c->fim) > 0) return false;
+    Dinheiro deb = 0, cred = 0;
+    for (size_t i = 0; i < l->n_partidas; i++) {
+        const Partida *p = &l->partidas[i];
+        if (!toca_conta(p->conta, c->conta.codigo)) continue;
+        if (p->natureza == NATUREZA_DEBITO) deb += p->valor;
+        else cred += p->valor;
+    }
+    if (deb == 0 && cred == 0) return true;
+    Dinheiro efeito = c->devedora ? deb - cred : cred - deb;
+    if (data_comparar(l->data, c->ini) < 0) {
+        c->saldo += efeito; /* só acumula o saldo anterior */
+        return true;
+    }
+    if (!c->cabecalho) cab_extrato(c);
+    c->saldo += efeito;
+    c->tot_d += deb;
+    c->tot_c += cred;
+    c->linhas++;
+
+    char data[16];
+    data_formatar(l->data, data, sizeof data);
+    if (c->fmt == FORMATO_CSV) {
+        fprintf(c->out, "%s;%lu;", data, l->id);
+        csv_texto(c->out, l->descricao);
+        fputc(';', c->out);
+        if (deb != 0) csv_num(c->out, deb);
+        fputc(';', c->out);
+        if (cred != 0) csv_num(c->out, cred);
+        fputc(';', c->out);
+        csv_num(c->out, c->saldo);
+        fputc('\n', c->out);
+    } else {
+        char id[16];
+        snprintf(id, sizeof id, "#%lu", l->id);
+        campo(c->out, data, 12);
+        campo(c->out, id, 7);
+        campo(c->out, l->descricao, 30);
+        if (deb != 0) num(c->out, deb, 14);
+        else fprintf(c->out, "%14s", "");
+        if (cred != 0) num(c->out, cred, 14);
+        else fprintf(c->out, "%14s", "");
+        num(c->out, c->saldo, 16);
+        fputc('\n', c->out);
+    }
+    return true;
+}
+
+static void acha_subconta(const InfoConta *c, int nivel, Dinheiro saldo, void *ctx) {
+    (void)nivel;
+    (void)saldo;
+    struct { const char *pai; bool achou; } *x = ctx;
+    if (codigo_descendente(c->codigo, x->pai)) x->achou = true;
+}
+
+bool relatorio_extrato(const Sistema *s, const char *conta, Data ini, Data fim, FormatoRelatorio fmt,
+                       FILE *out, char *erro, size_t n) {
+    if (!periodo_valido(ini, fim, erro, n)) return false;
+    CtxExtrato c;
+    memset(&c, 0, sizeof c);
+    if (!plano_obter(sistema_plano(s), conta, &c.conta)) {
+        msg_erro(erro, n, "conta inexistente");
+        return false;
+    }
+    c.s = s;
+    c.devedora = c.conta.tipo == CONTA_ATIVO || c.conta.tipo == CONTA_DESPESA;
+    struct { const char *pai; bool achou; } busca = {c.conta.codigo, false};
+    plano_percorrer(sistema_plano(s), acha_subconta, &busca);
+    c.tem_subcontas = busca.achou;
+    c.ini = ini;
+    c.fim = fim;
+    c.fmt = fmt;
+    c.out = out;
+
+    razao_percorrer(sistema_razao(s), visita_extrato, &c);
+    if (!c.cabecalho) cab_extrato(&c); /* sem movimento no período: só o saldo anterior */
+
+    if (fmt == FORMATO_CSV) {
+        fputs(";;Totais do período;", out);
+        csv_num(out, c.tot_d);
+        fputc(';', out);
+        csv_num(out, c.tot_c);
+        fputs(";\n;;Saldo final;;;", out);
+        csv_num(out, c.saldo);
+        fputc('\n', out);
+    } else {
+        if (c.linhas == 0) fputs("(nenhum lançamento no período)\n", out);
+        linha_tracos(out, 12 + 7 + 30 + 14 + 14 + 16);
+        campo(out, "", 19);
+        campo(out, "Totais do período", 30);
+        num(out, c.tot_d, 14);
+        num(out, c.tot_c, 14);
+        fputc('\n', out);
+        campo(out, "", 19);
+        campo(out, "Saldo final", 30);
+        fprintf(out, "%28s", "");
+        num(out, c.saldo, 16);
+        fputc('\n', out);
+    }
+    return true;
+}

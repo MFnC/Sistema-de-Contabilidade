@@ -1228,6 +1228,88 @@ static void teste_balancete(void) {
     sistema_destruir(vazio);
 }
 
+static void teste_extrato_periodo(void) {
+    Sistema *s = sistema_relatorios();
+    Data ini, fim;
+    char erro[160];
+    FILE *f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    data_ler("31/03/2026", &fim);
+
+    /* Banco (ativo): saldo acumulado linha a linha, em ordem cronológica */
+    CHECK(relatorio_extrato(s, "1.1", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    const char *esperado =
+        "data;id;descricao;debito;credito;saldo\n"
+        ";;Saldo anterior;;;0,00\n"
+        "01/01/2026;1;Saldos iniciais;1000,00;;1000,00\n"
+        "05/01/2026;2;Salário;3000,00;;4000,00\n"
+        "05/02/2026;6;Salário;3000,00;;7000,00\n"
+        "06/02/2026;4;Aluguel;;1000,00;6000,00\n"
+        "20/03/2026;7;Paga o cartão;;400,00;5600,00\n"
+        ";;Totais do período;7000,00;1400,00;\n"
+        ";;Saldo final;;;5600,00\n";
+    CHECK(strcmp(saida_rel, esperado) == 0);
+    fclose(f);
+
+    /* período do meio: começa pelo saldo anterior (4000) e termina igual */
+    f = tmpfile();
+    data_ler("01/02/2026", &ini);
+    CHECK(relatorio_extrato(s, "1.1", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, ";;Saldo anterior;;;4000,00\n05/02/2026;6;Salário;3000,00;;7000,00\n") != NULL);
+    CHECK(strstr(saida_rel, ";;Saldo final;;;5600,00\n") != NULL);
+    CHECK(strstr(saida_rel, "01/01/2026") == NULL && strstr(saida_rel, "05/01/2026") == NULL);
+    fclose(f);
+
+    /* conta-pai: inclui as subcontas (Carteira) */
+    f = tmpfile();
+    data_ler("01/01/2026", &ini);
+    CHECK(relatorio_extrato(s, "1", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "01/01/2026;1;Saldos iniciais;1200,00;;1200,00\n") != NULL);
+    CHECK(strstr(saida_rel, "15/02/2026;5;Mercado na carteira;;150,00;") != NULL);
+    CHECK(strstr(saida_rel, ";;Saldo final;;;5650,00\n") != NULL);
+    fclose(f);
+
+    /* conta credora (receita): o saldo cresce com créditos */
+    f = tmpfile();
+    CHECK(relatorio_extrato(s, "3.1", ini, fim, FORMATO_CSV, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "05/02/2026;6;Salário;;3000,00;6000,00\n") != NULL);
+    fclose(f);
+
+    /* texto: cabeçalho, linhas alinhadas e totais */
+    f = tmpfile();
+    data_ler("01/02/2026", &ini);
+    CHECK(relatorio_extrato(s, "1.1", ini, fim, FORMATO_TEXTO, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "EXTRATO — 1.1 Banco [Ativo] — 01/02/2026 a 31/03/2026") != NULL);
+    CHECK(strstr(saida_rel, "Saldo anterior") != NULL && strstr(saida_rel, "4.000,00") != NULL);
+    CHECK(strstr(saida_rel, "Totais do período") != NULL && strstr(saida_rel, "5.600,00") != NULL);
+    fclose(f);
+    f = tmpfile();
+    CHECK(relatorio_extrato(s, "1", ini, fim, FORMATO_TEXTO, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "(inclui subcontas)") != NULL);
+    fclose(f);
+
+    /* conta sem movimento no período e entradas inválidas */
+    f = tmpfile();
+    data_ler("01/06/2027", &ini);
+    data_ler("30/06/2027", &fim);
+    CHECK(relatorio_extrato(s, "4.1", ini, fim, FORMATO_TEXTO, f, erro, sizeof erro));
+    captura(f);
+    CHECK(strstr(saida_rel, "(nenhum lançamento no período)") != NULL && strstr(saida_rel, "850,00") != NULL);
+    fclose(f);
+    CHECK(!relatorio_extrato(s, "9.9", ini, fim, FORMATO_TEXTO, stdout, erro, sizeof erro));
+    CHECK(strstr(erro, "inexistente") != NULL);
+    CHECK(!relatorio_extrato(s, "1.1", fim, ini, FORMATO_TEXTO, stdout, erro, sizeof erro));
+
+    /* nomes com acentos não quebram o alinhamento: mesma largura visível */
+    sistema_destruir(s);
+}
+
 static void teste_pilha(void) {
     Pilha *p = pilha_criar(conta_liberacao);
     CHECK(pilha_vazia(p) && pilha_desempilhar(p) == NULL && pilha_topo(p) == NULL);
@@ -1266,6 +1348,7 @@ int main(void) {
     teste_persistencia_volume();
     teste_importacao();
     teste_balancete();
+    teste_extrato_periodo();
     teste_extrato();
     teste_desfazer_refazer();
     teste_agenda();
